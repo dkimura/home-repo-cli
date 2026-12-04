@@ -1,0 +1,42 @@
+{
+  "name": "home-repo-cli",
+  "version": "0.1.0",
+  "description": "Declarative CLI for managing a sandbox-friendly Home Repo pattern",
+  "bin": {
+    "home-repo": "./dist/index.js",
+    "hr": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "bun run src/index.ts",
+    "build": "bun build src/index.ts --outdir dist --target node --format esm",
+    "test": "bun test",
+    "lint": "oxlint --type-aware --type-check",
+    "fmt": "oxfmt --write .",
+    "fmt:check": "oxfmt --check .",
+    "check": "bun run lint && bun run fmt:check"
+  },
+  "dependencies": {
+    "commander": "13.1.0",
+    "yaml": "2.9.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@gdp-ts/core": "0.1.0",
+    "@interfere/landmines": "0.1.1",
+    "@types/bun": "1.4.5",
+    "@types/node": "22.20.7",
+    "eslint-plugin-github": "6.1.2",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-plugin-react-doctor": "0.9.23",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "5.9.3",
+    "ultracite": "8.3.2"
+  }
+}
