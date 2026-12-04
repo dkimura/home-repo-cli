@@ -1,0 +1,278 @@
+import type { Dirent } from "node:fs";
+import { lstat, readdir, stat } from "node:fs/promises";
+import path from "node:path";
+
+import type { Command } from "commander";
+
+import type { HomeRepoConfig } from "../core/config.ts";
+import { getRepoRelativePath, loadConfig } from "../core/config.ts";
+import { planDocsChanges } from "../core/docs.ts";
+import { isGitAvailable } from "../core/git.ts";
+import { syncGitignore } from "../core/gitignore.ts";
+import { validateSkills } from "../core/skills.ts";
+import {
+  CONFIG_FILENAME,
+  findHomeRepoRoot,
+  resolveSafePath,
+  toPosixPath,
+} from "../utils/paths.ts";
+
+export type DoctorSeverity = "ok" | "warn" | "error";
+
+export interface DoctorCheckResult {
+  name: string;
+  severity: DoctorSeverity;
+  message: string;
+}
+
+export interface DoctorOptions {
+  json?: boolean;
+  cwd?: string;
+}
+
+export interface DoctorReport {
+  checks: DoctorCheckResult[];
+  hasErrors: boolean;
+}
+
+const findBrokenSymlinks = async (dirPath: string) => {
+  let entries: Dirent[];
+
+  try {
+    entries = await readdir(dirPath, { withFileTypes: true });
+  } catch {
+    const empty: string[] = [];
+
+    return empty;
+  }
+
+  const checks = await Promise.all(
+    entries.map(async (entry) => {
+      const fullPath = path.join(dirPath, entry.name);
+
+      try {
+        const linkStat = await lstat(fullPath);
+
+        if (!linkStat.isSymbolicLink()) {
+          return null;
+        }
+
+        await stat(fullPath);
+
+        return null;
+      } catch {
+        return entry.name;
+      }
+    })
+  );
+
+  return checks.filter((name): name is string => name !== null);
+};
+
+const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
+  const reposDirPath = resolveSafePath(rootDir, config.settings.reposDir);
+
+  const expectedTopLevel = new Set(
+    config.repos.map((repo) => {
+      const rel = getRepoRelativePath(config, repo);
+
+      const underRepos = path.posix.relative(
+        toPosixPath(config.settings.reposDir),
+        rel
+      );
+
+      return underRepos.split("/")[0] ?? repo.name;
+    })
+  );
+
+  try {
+    const entries = await readdir(reposDirPath, { withFileTypes: true });
+    const unregistered: string[] = [];
+
+    for (const entry of entries) {
+      if (
+        entry.isDirectory() &&
+        !entry.name.startsWith(".") &&
+        !expectedTopLevel.has(entry.name)
+      ) {
+        unregistered.push(entry.name);
+      }
+    }
+
+    return {
+      message:
+        unregistered.length === 0
+          ? `No unregistered directories in ${config.settings.reposDir}/`
+          : `Unregistered directories in ${config.settings.reposDir}/: ${unregistered.join(", ")}`,
+      name: "repos-dir",
+      severity: unregistered.length === 0 ? "ok" : "warn",
+    } satisfies DoctorCheckResult;
+  } catch {
+    return {
+      message: `${config.settings.reposDir}/ does not exist yet`,
+      name: "repos-dir",
+      severity: "ok",
+    } satisfies DoctorCheckResult;
+  }
+};
+
+const checkSkillLinks = async (rootDir: string, config: HomeRepoConfig) => {
+  const brokenByTarget = await Promise.all(
+    config.skills.targets.map(async (targetRel) => {
+      const targetDir = resolveSafePath(rootDir, targetRel);
+      const broken = await findBrokenSymlinks(targetDir);
+
+      return broken.map((name) => `${toPosixPath(targetRel)}/${name}`);
+    })
+  );
+
+  const allBroken = brokenByTarget.flat();
+
+  return {
+    message:
+      allBroken.length === 0
+        ? "No broken symlinks in skill targets"
+        : `Broken symlinks detected: ${allBroken.join(", ")} (run "home-repo skills sync --prune")`,
+    name: "skill-links",
+    severity: allBroken.length === 0 ? "ok" : "warn",
+  } satisfies DoctorCheckResult;
+};
+
+const checkDocsHealth = async (rootDir: string, config: HomeRepoConfig) => {
+  const docChanges = await planDocsChanges(rootDir, config);
+  const pendingDocLabels: string[] = [];
+
+  for (const change of docChanges) {
+    if (change.action !== "unchanged") {
+      pendingDocLabels.push(`${change.relativePath} (${change.action})`);
+    }
+  }
+
+  return {
+    message:
+      pendingDocLabels.length === 0
+        ? "Agent docs are up to date"
+        : `Out of date: ${pendingDocLabels.join(", ")}`,
+    name: "docs",
+    severity: pendingDocLabels.length === 0 ? "ok" : "warn",
+  } satisfies DoctorCheckResult;
+};
+
+const checkSkillsHealth = async (rootDir: string, config: HomeRepoConfig) => {
+  const { issues: skillIssues, skills } = await validateSkills(rootDir, config);
+
+  const skillIssueLabels = skillIssues.map(
+    (issue) => `${issue.skill} (${issue.message})`
+  );
+
+  return {
+    message:
+      skillIssues.length === 0
+        ? `All ${skills.length} skill(s) are valid`
+        : `${skillIssues.length} skill issue(s): ${skillIssueLabels.join("; ")}`,
+    name: "skills",
+    severity: skillIssues.length === 0 ? "ok" : "error",
+  } satisfies DoctorCheckResult;
+};
+
+export const collectDoctorReport = async (options: DoctorOptions) => {
+  const checks: DoctorCheckResult[] = [];
+
+  const [gitOk, rootDir] = await Promise.all([
+    isGitAvailable(),
+    findHomeRepoRoot(options.cwd),
+  ]);
+
+  checks.push({
+    message: gitOk ? "git is available" : "git command not found in PATH",
+    name: "git",
+    severity: gitOk ? "ok" : "error",
+  });
+
+  if (rootDir === null) {
+    checks.push({
+      message: `${CONFIG_FILENAME} not found in current or parent directories`,
+      name: "config",
+      severity: "error",
+    });
+
+    return { checks, hasErrors: true } satisfies DoctorReport;
+  }
+
+  let config: HomeRepoConfig;
+
+  try {
+    config = await loadConfig(rootDir);
+
+    checks.push({
+      message: `${CONFIG_FILENAME} is valid (${config.repos.length} repo(s))`,
+      name: "config",
+      severity: "ok",
+    });
+  } catch (error) {
+    checks.push({
+      message: error instanceof Error ? error.message : String(error),
+      name: "config",
+      severity: "error",
+    });
+
+    return { checks, hasErrors: true } satisfies DoctorReport;
+  }
+
+  const [gitignoreCheck, docsCheck, reposDirCheck, skillsCheck, linksCheck] =
+    await Promise.all([
+      syncGitignore(rootDir, config, true),
+      checkDocsHealth(rootDir, config),
+      checkReposDir(rootDir, config),
+      checkSkillsHealth(rootDir, config),
+      checkSkillLinks(rootDir, config),
+    ]);
+
+  checks.push(
+    {
+      message: gitignoreCheck.changed
+        ? `.gitignore managed block is out of date (run "home-repo sync")`
+        : ".gitignore managed block is up to date",
+      name: "gitignore",
+      severity: gitignoreCheck.changed ? "warn" : "ok",
+    },
+    docsCheck,
+    reposDirCheck,
+    skillsCheck,
+    linksCheck
+  );
+
+  const hasErrors = checks.some((c) => c.severity === "error");
+
+  return { checks, hasErrors } satisfies DoctorReport;
+};
+
+export const runDoctor = async (options: DoctorOptions) => {
+  const report = await collectDoctorReport(options);
+
+  if (options.json === true) {
+    console.log(JSON.stringify(report, null, 2));
+
+    return !report.hasErrors;
+  }
+
+  for (const check of report.checks) {
+    console.log(`[${check.severity}] ${check.name}: ${check.message}`);
+  }
+
+  return !report.hasErrors;
+};
+
+export const registerDoctorCommand = (program: Command) => {
+  program
+    .command("doctor")
+    .description("Check environment, config, docs, and skills health")
+    .option("--json", "Output report as JSON")
+    .action(async (opts: DoctorOptions) => {
+      const ok = await runDoctor(opts);
+
+      if (!ok) {
+        process.exitCode = 1;
+      }
+    });
+};

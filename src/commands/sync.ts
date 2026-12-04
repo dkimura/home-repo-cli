@@ -1,0 +1,326 @@
+import type { Command } from "commander";
+
+import type { HomeRepoConfig, RepoEntry } from "../core/config.ts";
+import { getRepoRelativePath, loadConfig } from "../core/config.ts";
+import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
+import {
+  cloneRepo,
+  fetchRepo,
+  isGitRepo,
+  pullFastForward,
+} from "../core/git.ts";
+import { syncGitignore } from "../core/gitignore.ts";
+import type { SkillSyncAction } from "../core/skills.ts";
+import { syncSkills } from "../core/skills.ts";
+import { mapWithConcurrency } from "../utils/concurrency.ts";
+import {
+  CONFIG_FILENAME,
+  findHomeRepoRoot,
+  resolveSafePath,
+} from "../utils/paths.ts";
+
+export interface SyncOptions {
+  pull?: boolean;
+  reposOnly?: boolean;
+  docsOnly?: boolean;
+  skillsOnly?: boolean;
+  dryRun?: boolean;
+  concurrency?: number;
+  cwd?: string;
+}
+
+export const REPO_SYNC_ACTIONS = [
+  "cloned",
+  "fetched",
+  "pulled",
+  "skipped",
+  "failed",
+  "would-clone",
+  "would-sync",
+] as const;
+
+export type RepoSyncActionKind = (typeof REPO_SYNC_ACTIONS)[number];
+
+export interface RepoSyncOutcome {
+  name: string;
+  relPath: string;
+  action: RepoSyncActionKind;
+  detail?: string;
+}
+
+export interface SyncSummary {
+  repos: RepoSyncOutcome[];
+  gitignoreChanged: boolean;
+  docsChanged: number;
+  skillsActions: SkillSyncAction[];
+  hasErrors: boolean;
+}
+
+const getDryRunDetail = (exists: boolean, pull: boolean, url: string) => {
+  if (!exists) {
+    return url;
+  }
+
+  return pull ? "fetch + pull --ff-only" : "fetch --prune";
+};
+
+const formatDetailSuffix = (detail?: string) =>
+  detail !== undefined && detail !== "" ? ` (${detail})` : "";
+
+const syncSingleRepo = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  repo: RepoEntry,
+  dryRun: boolean,
+  pull: boolean
+) => {
+  const relPath = getRepoRelativePath(config, repo);
+  const targetDir = resolveSafePath(rootDir, relPath);
+  const exists = await isGitRepo(targetDir);
+
+  if (dryRun) {
+    return {
+      relPath,
+      action: exists ? "would-sync" : "would-clone",
+      detail: getDryRunDetail(exists, pull, repo.url),
+      name: repo.name,
+    } satisfies RepoSyncOutcome;
+  }
+
+  try {
+    if (!exists) {
+      await cloneRepo(repo.url, targetDir, repo.branch);
+
+      return {
+        relPath,
+        action: "cloned",
+        name: repo.name,
+      } satisfies RepoSyncOutcome;
+    }
+
+    await fetchRepo(targetDir);
+
+    if (pull) {
+      const pullRes = await pullFastForward(targetDir);
+
+      if (pullRes.status === "pulled") {
+        return {
+          relPath,
+          action: "pulled",
+          name: repo.name,
+        } satisfies RepoSyncOutcome;
+      }
+
+      if (pullRes.status === "skipped-dirty") {
+        return {
+          relPath,
+          action: "skipped",
+          detail: "fetched; skipped pull (working tree is dirty)",
+          name: repo.name,
+        } satisfies RepoSyncOutcome;
+      }
+
+      if (pullRes.status === "skipped-no-upstream") {
+        return {
+          relPath,
+          action: "fetched",
+          detail: "no upstream configured",
+          name: repo.name,
+        } satisfies RepoSyncOutcome;
+      }
+
+      return {
+        relPath,
+        action: "skipped",
+        detail: "fetched; skipped pull (not fast-forwardable)",
+        name: repo.name,
+      } satisfies RepoSyncOutcome;
+    }
+
+    return {
+      relPath,
+      action: "fetched",
+      name: repo.name,
+    } satisfies RepoSyncOutcome;
+  } catch (error) {
+    return {
+      relPath,
+      action: "failed",
+      detail: error instanceof Error ? error.message : String(error),
+      name: repo.name,
+    } satisfies RepoSyncOutcome;
+  }
+};
+
+const syncReposPhase = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  options: {
+    concurrency: number;
+    dryRun: boolean;
+    pull: boolean;
+    prefix: string;
+  }
+) => {
+  const outcomes = await mapWithConcurrency(
+    config.repos,
+    options.concurrency,
+    async (repo) =>
+      await syncSingleRepo(rootDir, config, repo, options.dryRun, options.pull)
+  );
+
+  if (outcomes.length === 0) {
+    console.log("No repositories configured in home-repo.yaml.");
+
+    return outcomes;
+  }
+
+  console.log(`${options.prefix}Repositories (${outcomes.length}):`);
+
+  for (const outcome of outcomes) {
+    const detail = formatDetailSuffix(outcome.detail);
+    console.log(
+      `  [${outcome.action}] ${outcome.name} -> ${outcome.relPath}${detail}`
+    );
+  }
+
+  return outcomes;
+};
+
+const syncDocsPhase = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  dryRun: boolean,
+  prefix: string
+) => {
+  const gitignoreRes = await syncGitignore(rootDir, config, dryRun);
+
+  if (gitignoreRes.changed) {
+    console.log(
+      `${prefix}.gitignore (${gitignoreRes.created ? "created" : "updated"})`
+    );
+  }
+
+  const docChanges = await planDocsChanges(rootDir, config);
+  await applyDocsChanges(docChanges, dryRun);
+  const pendingDocs = docChanges.filter((c) => c.action !== "unchanged");
+
+  for (const change of pendingDocs) {
+    console.log(`${prefix}${change.relativePath} (${change.action})`);
+  }
+
+  return {
+    docsChanged: pendingDocs.length,
+    gitignoreChanged: gitignoreRes.changed,
+  };
+};
+
+const syncSkillsPhase = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  dryRun: boolean,
+  prefix: string
+) => {
+  const actions = await syncSkills(rootDir, config, {
+    dryRun,
+    prune: true,
+  });
+
+  const changedSkills = actions.filter((a) => a.action !== "unchanged");
+
+  for (const act of changedSkills) {
+    const detail = formatDetailSuffix(act.detail);
+    console.log(
+      `${prefix}[skill:${act.action}] ${act.skill} -> ${act.target}${detail}`
+    );
+  }
+
+  return actions;
+};
+
+export const runSync = async (options: SyncOptions) => {
+  const rootDir = await findHomeRepoRoot(options.cwd);
+
+  if (rootDir === null) {
+    throw new Error(
+      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
+    );
+  }
+
+  const config = await loadConfig(rootDir);
+  const dryRun = Boolean(options.dryRun);
+  const pull = options.pull === true;
+  const prefix = dryRun ? "[dry-run] " : "";
+
+  const hasScopeFlag =
+    options.reposOnly === true ||
+    options.docsOnly === true ||
+    options.skillsOnly === true;
+
+  const runRepos = hasScopeFlag ? Boolean(options.reposOnly) : true;
+  const runDocs = hasScopeFlag ? Boolean(options.docsOnly) : true;
+  const runSkills = hasScopeFlag ? Boolean(options.skillsOnly) : true;
+
+  const repoOutcomes = runRepos
+    ? await syncReposPhase(rootDir, config, {
+        dryRun,
+        prefix,
+        pull,
+        concurrency: options.concurrency ?? config.settings.concurrency,
+      })
+    : [];
+
+  const docsSummary = runDocs
+    ? await syncDocsPhase(rootDir, config, dryRun, prefix)
+    : { docsChanged: 0, gitignoreChanged: false };
+
+  const skillsActions = runSkills
+    ? await syncSkillsPhase(rootDir, config, dryRun, prefix)
+    : [];
+
+  const hasErrors = repoOutcomes.some((r) => r.action === "failed");
+
+  return {
+    hasErrors,
+    skillsActions,
+    docsChanged: docsSummary.docsChanged,
+    gitignoreChanged: docsSummary.gitignoreChanged,
+    repos: repoOutcomes,
+  } satisfies SyncSummary;
+};
+
+export const registerSyncCommand = (program: Command) => {
+  program
+    .command("sync")
+    .description(
+      "Clone/fetch child repos, update .gitignore, regenerate agent docs, and sync skills"
+    )
+    .option("--pull", "Also run git pull --ff-only on clean repositories")
+    .option("--repos-only", "Only sync child repositories")
+    .option("--docs-only", "Only update .gitignore and agent documentation")
+    .option("--skills-only", "Only sync shared skills to configured targets")
+    .option(
+      "--dry-run",
+      "Preview changes without modifying files or running git commands"
+    )
+    .option(
+      "-c, --concurrency <number>",
+      "Maximum concurrent git operations",
+      (val) => {
+        const parsed = Math.trunc(Number(val));
+
+        if (Number.isNaN(parsed) || parsed < 1) {
+          throw new Error("--concurrency must be a positive integer");
+        }
+
+        return parsed;
+      }
+    )
+    .action(async (opts: SyncOptions) => {
+      const summary = await runSync(opts);
+
+      if (summary.hasErrors) {
+        process.exitCode = 1;
+      }
+    });
+};

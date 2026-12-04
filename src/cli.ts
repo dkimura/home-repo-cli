@@ -1,0 +1,31 @@
+import { Command } from "commander";
+
+import pkg from "../package.json" with { type: "json" };
+import { registerAddCommand } from "./commands/add.ts";
+import { registerDocsCommand } from "./commands/docs.ts";
+import { registerDoctorCommand } from "./commands/doctor.ts";
+import { registerInitCommand } from "./commands/init.ts";
+import { registerRemoveCommand } from "./commands/remove.ts";
+import { registerSkillsCommand } from "./commands/skills.ts";
+import { registerStatusCommand } from "./commands/status.ts";
+import { registerSyncCommand } from "./commands/sync.ts";
+
+export const createProgram = () => {
+  const program = new Command();
+
+  program
+    .name("home-repo")
+    .description("Declarative CLI for managing a sandbox-friendly Home Repo")
+    .version(pkg.version);
+
+  registerInitCommand(program);
+  registerAddCommand(program);
+  registerRemoveCommand(program);
+  registerSyncCommand(program);
+  registerStatusCommand(program);
+  registerDocsCommand(program);
+  registerSkillsCommand(program);
+  registerDoctorCommand(program);
+
+  return program;
+};
