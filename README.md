@@ -1,0 +1,102 @@
+# home-repo-cli
+
+A declarative CLI for managing a sandbox-friendly [Home Repo Pattern](https://www.aihero.dev/the-home-repo-pattern).
+
+Keep your shared skills, `AGENTS.md` / `CLAUDE.md`, and cross-repo docs in one Home Repo, while cloning child repositories under the Home Repo (gitignored) so coding agents stay inside a single workspace boundary.
+
+## Features
+
+- **Declarative manifest (`home-repo.yaml`)**: Single source of truth for child repos, areas, agent docs, and shared skills.
+- **Sandbox-friendly layout**: Clones all child repos under `repos/` (configurable) and manages `.gitignore` blocks automatically.
+- **Non-destructive doc generation**: Updates only the `<!-- home-repo:other-repos:start -->` ... `<!-- home-repo:other-repos:end -->` section in `AGENTS.md`, plus `CLAUDE.md` (`pointer` or `mirror` mode).
+- **Progressive disclosure**: Automatically splits pointers into per-area files under `docs/areas/<area>.md` once repo count exceeds `progressiveDisclosureThreshold` (default: 20), and cleans up stale generated files.
+- **Shared skills management**: Discovers `skills/<name>/SKILL.md`, validates frontmatter and unique names, and syncs to agent harness targets (`.claude/skills`, `.agents/skills`) via relative symlinks or copy mode without touching unmanaged external skills.
+- **Safe git sync & diagnostics**: `sync` defaults to `fetch --prune` (`--pull` only fast-forwards clean repos); `doctor` audits git, config, `.gitignore`, docs, unregistered dirs, skills, and broken symlinks.
+
+## Quick Start
+
+```bash
+# Initialize a Home Repo in the current directory
+home-repo init
+
+# Register a child repository (clones into repos/ and updates AGENTS.md)
+home-repo add git@github.com:acme/storefront.git \
+  --desc "Next.js customer storefront" \
+  --area storefront \
+  --hint "Read its AGENTS.md before changing it."
+
+# Sync all child repos, .gitignore, agent docs, and shared skills
+home-repo sync
+
+# Check repository and documentation status
+home-repo status
+
+# Run full health diagnostics
+home-repo doctor
+```
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `home-repo init [--no-claude] [--force]` | Initialize `home-repo.yaml`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, and `skills/` |
+| `home-repo add <url> [options]` | Add a child repo (`--name`, `--desc`, `--area`, `--hint`, `--branch`, `--path`, `--no-sync`) |
+| `home-repo remove <name> [--delete-files]` | Remove a child repo from manifest (and optionally delete local clone) |
+| `home-repo sync [options]` | Sync repos, `.gitignore`, docs, and skills (`--pull`, `--repos-only`, `--docs-only`, `--skills-only`, `--dry-run`, `--concurrency`) |
+| `home-repo status [--json] [--area <name>] [--dirty-only]` | Show status of child repos and generated docs |
+| `home-repo docs generate [--check] [--dry-run]` | Regenerate `AGENTS.md`, `CLAUDE.md`, and area files (`--check` exits non-zero on drift) |
+| `home-repo skills list [--json]` | List shared skills and target sync state |
+| `home-repo skills sync [--prune] [--dry-run]` | Sync `skills/` to configured harness targets |
+| `home-repo skills validate` | Validate `SKILL.md` presence, YAML frontmatter, and unique names |
+| `home-repo doctor [--json]` | Run health checks across environment, config, docs, repos, and skills |
+
+## Manifest Example (`home-repo.yaml`)
+
+```yaml
+version: 1
+
+settings:
+  reposDir: repos
+  areasDir: docs/areas
+  progressiveDisclosureThreshold: 20
+  concurrency: 4
+
+agentFiles:
+  primary: AGENTS.md
+  claude:
+    enabled: true
+    mode: pointer # "pointer" | "mirror"
+
+skills:
+  source: skills
+  targets:
+    - .claude/skills
+    - .agents/skills
+  mode: symlink # "symlink" | "copy"
+  gitignoreTargets: true
+
+areas:
+  billing:
+    description: Invoices, payments, and tax services
+  storefront:
+    description: Web and mobile customer-facing apps
+
+repos:
+  - name: storefront
+    url: git@github.com:acme/storefront.git
+    description: Next.js customer storefront
+    area: storefront
+    hint: Read its AGENTS.md before changing it.
+```
+
+## Development
+
+Requires [mise](https://mise.jdx.dev/) (pins `bun` via `mise.toml`) or Bun `1.4.5`.
+
+```bash
+bun install
+bun test
+bun run check   # oxlint --type-aware --type-check + oxfmt --check
+bun run fmt     # oxfmt --write .
+bun run build   # bundle CLI to dist/index.js
+```
