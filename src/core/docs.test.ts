@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -130,6 +137,34 @@ describe("docs generation & progressive disclosure", () => {
       await applyDocsChanges(shrinkPlan);
 
       expect(await readFile(manualPath, "utf-8")).toBe("# Manual Notes\n");
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("creates CLAUDE.md as a symlink when claude.mode is symlink", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-claude-sym-")
+    );
+
+    try {
+      const config = homeRepoConfigSchema.parse({
+        agentFiles: {
+          claude: { enabled: true, mode: "symlink" },
+          primary: "AGENTS.md",
+        },
+      });
+
+      const firstPlan = await planDocsChanges(tmpDir, config);
+      await applyDocsChanges(firstPlan);
+
+      const claudePath = path.join(tmpDir, "CLAUDE.md");
+      const linkStat = await lstat(claudePath);
+      expect(linkStat.isSymbolicLink()).toBe(true);
+      expect(await readlink(claudePath)).toBe("AGENTS.md");
+
+      const secondPlan = await planDocsChanges(tmpDir, config);
+      expect(secondPlan.every((c) => c.action === "unchanged")).toBe(true);
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }

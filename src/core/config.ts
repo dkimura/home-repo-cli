@@ -55,7 +55,7 @@ export const settingsSchema = z.strictObject({
 
 export const claudeFileSchema = z.strictObject({
   enabled: z.boolean().default(true),
-  mode: z.enum(["pointer", "mirror"]).default("pointer"),
+  mode: z.enum(["pointer", "mirror", "symlink"]).default("pointer"),
 });
 
 export const agentFilesSchema = z.strictObject({

@@ -13,7 +13,7 @@ import {
 
 export interface StatusOptions {
   json?: boolean;
-  area?: string;
+  area?: string[];
   dirtyOnly?: boolean;
   cwd?: string;
 }
@@ -100,11 +100,14 @@ export const collectStatus = async (options: StatusOptions) => {
 
   const config = await loadConfig(rootDir);
 
-  const filteredRepos = config.repos.filter((repo) =>
-    options.area !== undefined && options.area !== ""
-      ? repo.area === options.area
-      : true
-  );
+  const areaFilter = new Set(options.area);
+
+  const filteredRepos =
+    areaFilter.size > 0
+      ? config.repos.filter(
+          (repo) => repo.area !== undefined && areaFilter.has(repo.area)
+        )
+      : config.repos;
 
   let rows = await mapWithConcurrency(
     filteredRepos,
@@ -180,12 +183,22 @@ export const runStatus = async (options: StatusOptions) => {
   }
 };
 
+const collectAreaOption = (value: string, previous: string[]) => [
+  ...previous,
+  value,
+];
+
 export const registerStatusCommand = (program: Command) => {
   program
     .command("status")
     .description("Show status of all child repositories and generated docs")
     .option("--json", "Output status as JSON")
-    .option("-a, --area <area>", "Filter repositories by area")
+    .option(
+      "-a, --area <area>",
+      "Filter repositories by area (repeatable)",
+      collectAreaOption,
+      []
+    )
     .option("--dirty-only", "Show only repositories with uncommitted changes")
     .action(async (opts: StatusOptions) => {
       await runStatus(opts);

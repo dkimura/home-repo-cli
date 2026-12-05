@@ -1,4 +1,13 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -174,6 +183,7 @@ export interface PlannedDocChange {
   relativePath: string;
   action: DocFileAction;
   content?: string;
+  symlinkTarget?: string;
 }
 
 const getWriteAction = (existing: string | null, next: string) => {
@@ -194,6 +204,68 @@ const readFileOrNull = async (filePath: string) => {
   } catch {
     return null;
   }
+};
+
+const planClaudeFileChange = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  primaryRel: string,
+  primaryPath: string,
+  otherReposSection: string
+) => {
+  const claudeRel = "CLAUDE.md";
+  const claudePath = resolveSafePath(rootDir, claudeRel);
+
+  if (config.agentFiles.claude.mode === "symlink") {
+    const relativeTarget = toPosixPath(
+      path.relative(path.dirname(claudePath), primaryPath)
+    );
+
+    try {
+      const linkStat = await lstat(claudePath);
+
+      if (linkStat.isSymbolicLink()) {
+        const currentTarget = toPosixPath(await readlink(claudePath));
+
+        if (currentTarget === relativeTarget) {
+          return {
+            action: "unchanged",
+            filePath: claudePath,
+            relativePath: claudeRel,
+            symlinkTarget: relativeTarget,
+          } satisfies PlannedDocChange;
+        }
+      }
+
+      return {
+        action: "update",
+        filePath: claudePath,
+        relativePath: claudeRel,
+        symlinkTarget: relativeTarget,
+      } satisfies PlannedDocChange;
+    } catch {
+      return {
+        action: "create",
+        filePath: claudePath,
+        relativePath: claudeRel,
+        symlinkTarget: relativeTarget,
+      } satisfies PlannedDocChange;
+    }
+  }
+
+  const existingClaude = await readFileOrNull(claudePath);
+
+  const nextClaude =
+    config.agentFiles.claude.mode === "mirror"
+      ? updateMarkedSection(existingClaude, otherReposSection, "Home Repo")
+      : renderClaudePointerContent(existingClaude, primaryRel);
+
+  return {
+    action: getWriteAction(existingClaude, nextClaude),
+    content: nextClaude,
+    filePath: claudePath,
+    relativePath: claudeRel,
+  } satisfies PlannedDocChange;
 };
 
 export const planDocsChanges = async (
@@ -223,20 +295,15 @@ export const planDocsChanges = async (
   const claudeRel = "CLAUDE.md";
 
   if (config.agentFiles.claude.enabled && primaryRel !== claudeRel) {
-    const claudePath = resolveSafePath(rootDir, claudeRel);
-    const existingClaude = await readFileOrNull(claudePath);
-
-    const nextClaude =
-      config.agentFiles.claude.mode === "mirror"
-        ? updateMarkedSection(existingClaude, otherReposSection, "Home Repo")
-        : renderClaudePointerContent(existingClaude, primaryRel);
-
-    changes.push({
-      action: getWriteAction(existingClaude, nextClaude),
-      content: nextClaude,
-      filePath: claudePath,
-      relativePath: claudeRel,
-    });
+    changes.push(
+      await planClaudeFileChange(
+        rootDir,
+        config,
+        primaryRel,
+        primaryPath,
+        otherReposSection
+      )
+    );
   }
 
   const areasDirRel = stripTrailingChar(
@@ -328,6 +395,14 @@ export const applyDocsChanges = async (
       }
 
       await mkdir(path.dirname(change.filePath), { recursive: true });
+
+      if (change.symlinkTarget !== undefined) {
+        await rm(change.filePath, { force: true });
+        await symlink(change.symlinkTarget, change.filePath);
+
+        return;
+      }
+
       await writeFile(change.filePath, change.content ?? "", "utf-8");
     })
   );

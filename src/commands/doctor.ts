@@ -139,6 +139,46 @@ const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
   }
 };
 
+const CLAUDE_LINK_CHECK = "claude-link";
+
+const checkClaudeSymlink = async (rootDir: string, config: HomeRepoConfig) => {
+  if (
+    !config.agentFiles.claude.enabled ||
+    config.agentFiles.claude.mode !== "symlink"
+  ) {
+    return null;
+  }
+
+  const claudePath = resolveSafePath(rootDir, "CLAUDE.md");
+
+  try {
+    const linkStat = await lstat(claudePath);
+
+    if (!linkStat.isSymbolicLink()) {
+      return {
+        message: 'CLAUDE.md is not a symlink (run "home-repo docs generate")',
+        name: CLAUDE_LINK_CHECK,
+        severity: "warn",
+      } satisfies DoctorCheckResult;
+    }
+
+    await stat(claudePath);
+
+    return {
+      message: "CLAUDE.md symlink is valid",
+      name: CLAUDE_LINK_CHECK,
+      severity: "ok",
+    } satisfies DoctorCheckResult;
+  } catch {
+    return {
+      message:
+        'CLAUDE.md symlink is missing or broken (run "home-repo docs generate")',
+      name: CLAUDE_LINK_CHECK,
+      severity: "warn",
+    } satisfies DoctorCheckResult;
+  }
+};
+
 const checkSkillLinks = async (rootDir: string, config: HomeRepoConfig) => {
   const brokenByTarget = await Promise.all(
     config.skills.targets.map(async (targetRel) => {
@@ -249,6 +289,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     reposDirCheck,
     skillsCheck,
     linksCheck,
+    claudeLinkCheck,
   ] = await Promise.all([
     syncGitignore(rootDir, config, true),
     checkDocsHealth(rootDir, config),
@@ -256,6 +297,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     checkReposDir(rootDir, config),
     checkSkillsHealth(rootDir, config),
     checkSkillLinks(rootDir, config),
+    checkClaudeSymlink(rootDir, config),
   ]);
 
   checks.push(
@@ -272,6 +314,10 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     skillsCheck,
     linksCheck
   );
+
+  if (claudeLinkCheck !== null) {
+    checks.push(claudeLinkCheck);
+  }
 
   const hasErrors = checks.some((c) => c.severity === "error");
 

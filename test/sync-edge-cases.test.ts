@@ -239,4 +239,49 @@ describe("sync edge cases", () => {
       await rm(sandbox, { force: true, recursive: true });
     }
   });
+
+  test("sync --area clones only matching area repos while regenerating full AGENTS.md", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "home-repo-area-"));
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const billingRepo = await createSeededRepo(remotesDir, "billing-api");
+      const webRepo = await createSeededRepo(remotesDir, "storefront-web");
+
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd(billingRepo.bareDir, {
+        area: "billing",
+        cwd: homeDir,
+        sync: false,
+      });
+      await runAdd(webRepo.bareDir, {
+        area: "storefront",
+        cwd: homeDir,
+        sync: false,
+      });
+
+      const summary = await runSync({ area: ["billing"], cwd: homeDir });
+      expect(summary.hasErrors).toBe(false);
+      expect(summary.repos).toHaveLength(1);
+      expect(summary.repos[0]?.name).toBe("billing-api");
+
+      expect(
+        await pathExists(path.join(homeDir, "repos/billing-api/.git"))
+      ).toBe(true);
+      expect(
+        await pathExists(path.join(homeDir, "repos/storefront-web/.git"))
+      ).toBe(false);
+
+      const agents = await readFile(path.join(homeDir, "AGENTS.md"), "utf-8");
+      expect(agents).toContain("billing-api");
+      expect(agents).toContain("storefront-web");
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
 });

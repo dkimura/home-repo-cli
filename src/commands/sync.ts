@@ -24,6 +24,7 @@ export interface SyncOptions {
   reposOnly?: boolean;
   docsOnly?: boolean;
   skillsOnly?: boolean;
+  area?: string[];
   dryRun?: boolean;
   json?: boolean;
   concurrency?: number;
@@ -157,6 +158,7 @@ const syncReposPhase = async (
   rootDir: string,
   config: HomeRepoConfig,
   options: {
+    areaFilter: ReadonlySet<string>;
     concurrency: number;
     dryRun: boolean;
     pull: boolean;
@@ -164,8 +166,15 @@ const syncReposPhase = async (
     quiet: boolean;
   }
 ) => {
+  const targetRepos =
+    options.areaFilter.size > 0
+      ? config.repos.filter(
+          (repo) => repo.area !== undefined && options.areaFilter.has(repo.area)
+        )
+      : config.repos;
+
   const outcomes = await mapWithConcurrency(
-    config.repos,
+    targetRepos,
     options.concurrency,
     async (repo) =>
       await syncSingleRepo(rootDir, config, repo, options.dryRun, options.pull)
@@ -274,8 +283,11 @@ export const runSync = async (options: SyncOptions) => {
   const runDocs = hasScopeFlag ? Boolean(options.docsOnly) : true;
   const runSkills = hasScopeFlag ? Boolean(options.skillsOnly) : true;
 
+  const areaFilter = new Set(options.area);
+
   const repoOutcomes = runRepos
     ? await syncReposPhase(rootDir, config, {
+        areaFilter,
         dryRun,
         prefix,
         pull,
@@ -309,6 +321,11 @@ export const runSync = async (options: SyncOptions) => {
   return summary;
 };
 
+const collectAreaOption = (value: string, previous: string[]) => [
+  ...previous,
+  value,
+];
+
 export const registerSyncCommand = (program: Command) => {
   program
     .command("sync")
@@ -319,6 +336,12 @@ export const registerSyncCommand = (program: Command) => {
     .option("--repos-only", "Only sync child repositories")
     .option("--docs-only", "Only update .gitignore and agent documentation")
     .option("--skills-only", "Only sync shared skills to configured targets")
+    .option(
+      "-a, --area <area>",
+      "Limit repository sync to specific area(s) (repeatable; docs and skills still sync globally)",
+      collectAreaOption,
+      []
+    )
     .option(
       "--dry-run",
       "Preview changes without modifying files or running git commands"
