@@ -15,6 +15,16 @@ Keep your shared skills, `AGENTS.md` / `CLAUDE.md`, and cross-repo docs in one H
 
 ## Quick Start
 
+Run directly via `npx` / `bunx`, or install globally:
+
+```bash
+npx @dkimura/home-repo-cli init
+# or
+bunx @dkimura/home-repo-cli init
+# or install globally
+npm install -g @dkimura/home-repo-cli
+```
+
 ```bash
 # Initialize a Home Repo in the current directory
 home-repo init

@@ -1,16 +1,26 @@
 {
-  "name": "home-repo-cli",
+  "name": "@dkimura/home-repo-cli",
   "version": "0.1.0",
   "description": "Declarative CLI for managing a sandbox-friendly Home Repo pattern",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkimura/home-repo-cli.git"
+  },
   "bin": {
     "home-repo": "./dist/index.js",
+    "home-repo-cli": "./dist/index.js",
     "hr": "./dist/index.js"
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "bun run src/index.ts",
     "build": "bun build src/index.ts --outdir dist --target node --format esm",
@@ -18,7 +28,8 @@
     "lint": "oxlint --type-aware --type-check",
     "fmt": "oxfmt --write .",
     "fmt:check": "oxfmt --check .",
-    "check": "bun run lint && bun run fmt:check"
+    "check": "bun run lint && bun run fmt:check",
+    "prepublishOnly": "bun run check && bun test && bun run build"
   },
   "dependencies": {
     "commander": "13.1.0",
@@ -38,5 +49,8 @@
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "5.9.3",
     "ultracite": "8.3.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
