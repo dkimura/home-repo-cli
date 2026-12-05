@@ -237,18 +237,24 @@ export const renderInitialConfigYaml = (options?: {
   return doc.toString({ indent: 2, lineWidth: 100 });
 };
 
+export const formatZodIssues = (
+  issues: readonly { path: PropertyKey[]; message: string }[]
+) =>
+  issues
+    .map(
+      (issue) =>
+        `  - ${issue.path.map(String).join(".") || "(root)"}: ${issue.message}`
+    )
+    .join("\n");
+
 const parseConfigYaml = (rawYaml: string) => {
   const parsed: unknown = YAML.parse(rawYaml);
   const result = homeRepoConfigSchema.safeParse(parsed ?? {});
 
   if (!result.success) {
-    const details = result.error.issues
-      .map(
-        (issue) => `  - ${issue.path.join(".") || "(root)"}: ${issue.message}`
-      )
-      .join("\n");
-
-    throw new Error(`Invalid ${CONFIG_FILENAME}:\n${details}`);
+    throw new Error(
+      `Invalid ${CONFIG_FILENAME}:\n${formatZodIssues(result.error.issues)}`
+    );
   }
 
   return result.data;
@@ -259,39 +265,6 @@ export const loadConfig = async (rootDir: string) => {
   const raw = await readFile(configPath, "utf-8");
 
   return parseConfigYaml(raw);
-};
-
-interface SerializedConfig {
-  version: 1;
-  settings: HomeRepoConfig["settings"];
-  agentFiles: HomeRepoConfig["agentFiles"];
-  skills: HomeRepoConfig["skills"];
-  areas?: HomeRepoConfig["areas"];
-  repos: HomeRepoConfig["repos"];
-}
-
-export const saveConfig = async (rootDir: string, config: HomeRepoConfig) => {
-  const validated = homeRepoConfigSchema.parse(config);
-  const configPath = path.join(rootDir, CONFIG_FILENAME);
-
-  const ordered: SerializedConfig = {
-    agentFiles: validated.agentFiles,
-    repos: validated.repos,
-    settings: validated.settings,
-    skills: validated.skills,
-    version: validated.version,
-  };
-
-  if (Object.keys(validated.areas).length > 0) {
-    ordered.areas = validated.areas;
-  }
-
-  const content = YAML.stringify(ordered, {
-    indent: 2,
-    lineWidth: 100,
-  });
-
-  await writeFile(configPath, content, "utf-8");
 };
 
 export const writeInitialConfig = async (
