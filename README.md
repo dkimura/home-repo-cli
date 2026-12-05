@@ -91,12 +91,14 @@ repos:
 
 ## Development
 
-Requires [mise](https://mise.jdx.dev/) (pins `bun` via `mise.toml`) or Bun `1.4.5`.
+Requires [mise](https://mise.jdx.dev/) (pins `bun`, `hk`, and `pkl` via `mise.toml`).
 
 ```bash
+mise install
+hk install --mise  # Install pre-commit / pre-push git hooks (oxlint + oxfmt)
 bun install
 bun test
-bun run check   # oxlint --type-aware --type-check + oxfmt --check
-bun run fmt     # oxfmt --write .
-bun run build   # bundle CLI to dist/index.js
+bun run check      # oxlint --type-aware --type-check + oxfmt --check
+bun run fmt        # oxfmt --write .
+bun run build      # bundle CLI to dist/index.js
 ```

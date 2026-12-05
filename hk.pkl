@@ -1,0 +1,31 @@
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+local linters = new Mapping {
+    ["oxlint"] = (Builtins.ox_lint) {
+        check = "bunx oxlint --type-aware --type-check --deny-warnings {{files}}"
+        fix = "bunx oxlint --type-aware --type-check --deny-warnings --fix {{files}}"
+    }
+    ["oxfmt"] = (Builtins.oxfmt) {
+        check = "bunx oxfmt --check {{files}}"
+        fix = "bunx oxfmt --write {{files}}"
+    }
+}
+
+hooks {
+    ["pre-commit"] {
+        fix = true
+        stash = "git"
+        steps = linters
+    }
+    ["pre-push"] {
+        steps = linters
+    }
+    ["fix"] {
+        fix = true
+        steps = linters
+    }
+    ["check"] {
+        steps = linters
+    }
+}
