@@ -51,7 +51,7 @@ home-repo doctor
 | --- | --- |
 | `home-repo init [--no-claude] [--force]` | Initialize `home-repo.yaml`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, and `skills/` |
 | `home-repo add <url> [options]` | Add a child repo (`--name`, `--desc`, `--area`, `--hint`, `--branch`, `--path`, `--no-sync`) |
-| `home-repo remove <name> [--delete-files]` | Remove a child repo from manifest (and optionally delete local clone) |
+| `home-repo remove <name> [--delete-files] [--force]` | Remove a child repo from manifest (blocks deleting dirty/unpushed clones unless `--force`) |
 | `home-repo sync [options]` | Sync repos, `.gitignore`, docs, and skills (`--pull`, `--repos-only`, `--docs-only`, `--skills-only`, `--dry-run`, `--concurrency`) |
 | `home-repo status [--json] [--area <name>] [--dirty-only]` | Show status of child repos and generated docs |
 | `home-repo docs generate [--check] [--dry-run]` | Regenerate `AGENTS.md`, `CLAUDE.md`, and area files (`--check` exits non-zero on drift) |
@@ -98,6 +98,11 @@ repos:
     area: storefront
     hint: Read its AGENTS.md before changing it.
 ```
+
+## Platform Support
+
+- **0.x supports macOS and Linux** (including WSL). Native Windows is not currently supported.
+- Requires **Node.js >= 20** (or **Bun >= 1.1**) and `git`.
 
 ## Development
 

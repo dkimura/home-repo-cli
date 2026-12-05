@@ -9,8 +9,7 @@
   },
   "bin": {
     "home-repo": "./dist/index.js",
-    "home-repo-cli": "./dist/index.js",
-    "hr": "./dist/index.js"
+    "home-repo-cli": "./dist/index.js"
   },
   "files": [
     "dist",
