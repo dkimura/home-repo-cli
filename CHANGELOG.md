@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/dkimura/home-repo-cli/compare/v0.1.2...v0.1.3) (2026-12-05)
+
+
+### Bug Fixes
+
+* **release:** normalize bin paths and build dist before npm publish ([#7](https://github.com/dkimura/home-repo-cli/issues/7)) ([10ae05d](https://github.com/dkimura/home-repo-cli/commit/10ae05d920456c0774c4d0d16870661d2c583058))
+
 ## [0.1.2](https://github.com/dkimura/home-repo-cli/compare/v0.1.1...v0.1.2) (2026-12-05)
 
 
