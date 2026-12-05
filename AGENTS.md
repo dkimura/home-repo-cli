@@ -13,6 +13,7 @@ Guidelines for coding agents working in `home-repo-cli`.
 - `src/commands/` — Subcommands (`init`, `add`, `adopt`, `import`, `remove`, `sync`, `status`, `preflight`, `docs`, `skills`, `doctor`, `schema`) and colocated command tests
 - `src/core/` — Core logic (`config`, `git`, `gitignore`, `docs`, `skills`) and colocated unit tests
 - `src/utils/` — Path safety, string helpers, bounded concurrency
+- `skills/home-repo/SKILL.md` — Agent Skill for operating a Home Repo with `home-repo-cli`
 - `test/` — End-to-end and multi-repo integration tests using real local bare git repositories
 
 ## Commands
