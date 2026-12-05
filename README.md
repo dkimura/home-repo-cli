@@ -103,6 +103,26 @@ repos:
     hint: Read its AGENTS.md before changing it.
 ```
 
+## Agent Skill
+
+This repository includes an Agent Skill at [`skills/home-repo/SKILL.md`](skills/home-repo/SKILL.md). It tells coding agents which `home-repo` command to run for each task, when to preview with `--dry-run` or `--json`, and which generated files not to edit by hand.
+
+Install it with the `skills` CLI:
+
+```bash
+npx skills add dkimura/home-repo-cli
+```
+
+Or manage it as a shared skill of your Home Repo. Copy `skills/home-repo/` from a clone of this repository into the Home Repo's `skills/` directory, then sync it to the agent directories:
+
+```bash
+cp -R /path/to/home-repo-cli/skills/home-repo skills/
+home-repo skills validate
+home-repo skills sync
+```
+
+The npm package does not include `skills/`, so copy it from a git clone. Use one install method per Home Repo. If `.claude/skills/home-repo` or `.agents/skills/home-repo` already exists and `home-repo` did not create it, `home-repo skills sync` reports `skipped-conflict` and leaves it in place.
+
 ## Platform Support
 
 - **0.x supports macOS and Linux** (including WSL). Native Windows is not currently supported.
