@@ -6,11 +6,17 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
         node-version:
           - "20"
           - "22"
@@ -26,4 +32,12 @@ jobs:
       - run: bun run check
       - run: bun test
       - run: bun run build
-      - run: node dist/index.js --version
+      - name: Smoke test bundled CLI on Node.js
+        run: |
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          node dist/index.js --version
+          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" init)
+          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" docs generate --check)
+          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" preflight --json)
+          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" schema --out schema.json)

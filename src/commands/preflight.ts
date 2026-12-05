@@ -1,7 +1,11 @@
 import type { Command } from "commander";
 
 import type { HomeRepoConfig, RepoEntry } from "../core/config.ts";
-import { getRepoRelativePath, loadConfig } from "../core/config.ts";
+import {
+  assertKnownAreas,
+  getRepoRelativePath,
+  loadConfig,
+} from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
 import {
   fetchRepo,
@@ -167,6 +171,7 @@ export const collectPreflightReport = async (options: PreflightOptions) => {
   }
 
   const config = await loadConfig(rootDir);
+  assertKnownAreas(config, options.area ?? []);
   const areaFilter = new Set(options.area);
 
   const targetRepos =

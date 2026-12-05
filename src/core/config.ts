@@ -140,7 +140,42 @@ export const homeRepoConfigSchema = z
   });
 
 export const generateConfigJsonSchema = () =>
-  z.toJSONSchema(homeRepoConfigSchema, { target: "draft-2020-12" });
+  z.toJSONSchema(homeRepoConfigSchema, {
+    io: "input",
+    target: "draft-2020-12",
+  });
+
+export const assertKnownAreas = (
+  config: HomeRepoConfig,
+  requestedAreas: readonly string[]
+) => {
+  if (requestedAreas.length === 0) {
+    return;
+  }
+
+  const knownAreas = new Set<string>(Object.keys(config.areas));
+
+  for (const repo of config.repos) {
+    if (repo.area !== undefined) {
+      knownAreas.add(repo.area);
+    }
+  }
+
+  const unknown = requestedAreas.filter((area) => !knownAreas.has(area));
+
+  if (unknown.length > 0) {
+    const available = [...knownAreas].toSorted((a, b) => a.localeCompare(b));
+
+    const availableSuffix =
+      available.length > 0
+        ? ` Available areas: ${available.join(", ")}.`
+        : " No areas are configured in home-repo.yaml.";
+
+    throw new Error(
+      `Unknown area(s): ${unknown.join(", ")}.${availableSuffix}`
+    );
+  }
+};
 
 export type RepoEntry = z.infer<typeof repoEntrySchema>;
 
@@ -309,6 +344,8 @@ export const appendReposToConfigFile = async (
   const existingNode = doc.get("repos", true);
 
   if (YAML.isSeq(existingNode)) {
+    existingNode.flow = false;
+
     for (const entry of entries) {
       existingNode.add(doc.createNode(toOrderedRepoObject(entry)));
     }

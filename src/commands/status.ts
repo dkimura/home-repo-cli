@@ -1,6 +1,10 @@
 import type { Command } from "commander";
 
-import { getRepoRelativePath, loadConfig } from "../core/config.ts";
+import {
+  assertKnownAreas,
+  getRepoRelativePath,
+  loadConfig,
+} from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
 import type { RepoGitStatus } from "../core/git.ts";
 import { getRepoStatus } from "../core/git.ts";
@@ -99,6 +103,7 @@ export const collectStatus = async (options: StatusOptions) => {
   }
 
   const config = await loadConfig(rootDir);
+  assertKnownAreas(config, options.area ?? []);
 
   const areaFilter = new Set(options.area);
 

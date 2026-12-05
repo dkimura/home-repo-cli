@@ -1,7 +1,11 @@
 import type { Command } from "commander";
 
 import type { HomeRepoConfig, RepoEntry } from "../core/config.ts";
-import { getRepoRelativePath, loadConfig } from "../core/config.ts";
+import {
+  assertKnownAreas,
+  getRepoRelativePath,
+  loadConfig,
+} from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import {
   cloneRepo,
@@ -269,6 +273,7 @@ export const runSync = async (options: SyncOptions) => {
   }
 
   const config = await loadConfig(rootDir);
+  assertKnownAreas(config, options.area ?? []);
   const dryRun = Boolean(options.dryRun);
   const pull = options.pull === true;
   const quiet = options.json === true;

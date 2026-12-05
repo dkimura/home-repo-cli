@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Command } from "commander";
@@ -13,6 +13,7 @@ import {
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { cloneRepo, getOriginUrl, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
+import { mapWithConcurrency } from "../utils/concurrency.ts";
 import {
   CONFIG_FILENAME,
   findHomeRepoRoot,
@@ -31,14 +32,14 @@ const SKIP_SCAN_DIRS = new Set([
   "target",
 ]);
 
+const SKIPPED_NO_ORIGIN = "skipped-no-origin" as const;
+
 export interface AdoptOptions {
   area?: string;
   dryRun?: boolean;
   json?: boolean;
   cwd?: string;
 }
-
-const SKIPPED_NO_ORIGIN = "skipped-no-origin" as const;
 
 export const ADOPTED_ACTIONS = [
   "adopted",
@@ -211,7 +212,9 @@ export interface ImportOptions {
 export const IMPORT_STATUSES = [
   "candidate",
   "already-registered",
+  "name-conflict",
   "imported",
+  "failed",
   SKIPPED_NO_ORIGIN,
 ] as const;
 
@@ -222,9 +225,16 @@ export interface DiscoveredExternalRepo {
   url: string;
   sourcePath: string;
   status: ImportStatus;
+  detail?: string;
 }
 
-const listChildDirectories = async (dir: string) => {
+const isInsideOrSameDir = (candidate: string, excludedRoot: string) => {
+  const rel = path.relative(excludedRoot, candidate);
+
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+const listChildDirectories = async (dir: string, excludedRoot: string) => {
   try {
     const entries = await readdir(dir, { withFileTypes: true });
     const dirs: string[] = [];
@@ -235,7 +245,11 @@ const listChildDirectories = async (dir: string) => {
         !entry.name.startsWith(".") &&
         !SKIP_SCAN_DIRS.has(entry.name)
       ) {
-        dirs.push(path.join(dir, entry.name));
+        const childPath = path.join(dir, entry.name);
+
+        if (!isInsideOrSameDir(childPath, excludedRoot)) {
+          dirs.push(childPath);
+        }
       }
     }
 
@@ -247,7 +261,13 @@ const listChildDirectories = async (dir: string) => {
   }
 };
 
-const scanGitReposUnder = async (baseDir: string, maxDepth: number) => {
+const scanGitReposUnder = async (
+  baseDir: string,
+  maxDepth: number,
+  excludedRoot: string
+) => {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedExcluded = path.resolve(excludedRoot);
   const found: string[] = [];
 
   const expandFrontier = async (frontier: string[], depth: number) => {
@@ -259,6 +279,10 @@ const scanGitReposUnder = async (baseDir: string, maxDepth: number) => {
 
     await Promise.all(
       frontier.map(async (dir) => {
+        if (isInsideOrSameDir(dir, resolvedExcluded)) {
+          return;
+        }
+
         if (depth > 0 && (await isGitRepo(dir))) {
           found.push(dir);
 
@@ -266,7 +290,7 @@ const scanGitReposUnder = async (baseDir: string, maxDepth: number) => {
         }
 
         if (depth < maxDepth) {
-          const children = await listChildDirectories(dir);
+          const children = await listChildDirectories(dir, resolvedExcluded);
           nextFrontier.push(...children);
         }
       })
@@ -275,7 +299,7 @@ const scanGitReposUnder = async (baseDir: string, maxDepth: number) => {
     await expandFrontier(nextFrontier, depth + 1);
   };
 
-  await expandFrontier([path.resolve(baseDir)], 0);
+  await expandFrontier([resolvedBase], 0);
 
   return found.toSorted((a, b) => a.localeCompare(b));
 };
@@ -301,15 +325,24 @@ const classifyExternalRepos = (
     } else {
       const name = inferRepoNameFromUrl(row.originUrl);
 
-      if (seenBatchNames.has(name) || existingUrls.has(row.originUrl)) {
+      if (existingUrls.has(row.originUrl)) {
         items.push({
           name,
           sourcePath: row.sourcePath,
           status: "already-registered",
           url: row.originUrl,
         });
+      } else if (seenBatchNames.has(name)) {
+        items.push({
+          name,
+          detail: `name "${name}" conflicts with another repository; add manually with --name`,
+          sourcePath: row.sourcePath,
+          status: "name-conflict",
+          url: row.originUrl,
+        });
       } else {
         seenBatchNames.add(name);
+        existingUrls.add(row.originUrl);
 
         const entry: RepoEntry = {
           name,
@@ -343,6 +376,111 @@ const classifyExternalRepos = (
   return { items, toImport };
 };
 
+const printImportResults = (
+  items: readonly DiscoveredExternalRepo[],
+  options: ImportOptions,
+  reposDir: string,
+  hasErrors: boolean
+) => {
+  if (options.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          hasErrors,
+          items,
+          applied: options.apply === true,
+          from: path.resolve(options.from),
+        },
+        null,
+        2
+      )
+    );
+
+    return;
+  }
+
+  if (items.length === 0) {
+    console.log(`No git repositories found under ${options.from}.`);
+
+    return;
+  }
+
+  for (const item of items) {
+    const detailSuffix =
+      item.detail !== undefined && item.detail !== ""
+        ? ` (${item.detail})`
+        : "";
+
+    console.log(
+      `[${item.status}] ${item.name} -> ${item.url || item.sourcePath}${detailSuffix}`
+    );
+  }
+
+  if (options.apply !== true && items.some((i) => i.status === "candidate")) {
+    console.log(
+      `\nRe-run with --apply to register and clone into ${reposDir}/.`
+    );
+  }
+};
+
+const applyImportedRepos = async (
+  rootDir: string,
+  toImport: readonly RepoEntry[],
+  items: DiscoveredExternalRepo[],
+  shouldClone: boolean
+) => {
+  const config = await appendReposToConfigFile(rootDir, toImport);
+  let hasErrors = false;
+
+  if (shouldClone) {
+    const cloneOutcomes = await mapWithConcurrency(
+      toImport,
+      config.settings.concurrency,
+      async (entry) => {
+        const relPath = getRepoRelativePath(config, entry);
+        const targetDir = resolveSafePath(rootDir, relPath);
+
+        if (await isGitRepo(targetDir)) {
+          return { name: entry.name, ok: true };
+        }
+
+        try {
+          await cloneRepo(entry.url, targetDir, entry.branch);
+
+          return { name: entry.name, ok: true };
+        } catch (error) {
+          return {
+            error: error instanceof Error ? error.message : String(error),
+            name: entry.name,
+            ok: false,
+          };
+        }
+      }
+    );
+
+    for (const outcome of cloneOutcomes) {
+      if (!outcome.ok) {
+        hasErrors = true;
+
+        const item = items.find(
+          (i) => i.name === outcome.name && i.status === "imported"
+        );
+
+        if (item !== undefined) {
+          item.status = "failed";
+          item.detail = outcome.error;
+        }
+      }
+    }
+  }
+
+  await syncGitignore(rootDir, config);
+  const docChanges = await planDocsChanges(rootDir, config);
+  await applyDocsChanges(docChanges);
+
+  return { config, hasErrors };
+};
+
 export const runImport = async (options: ImportOptions) => {
   const rootDir = await findHomeRepoRoot(options.cwd);
 
@@ -352,9 +490,27 @@ export const runImport = async (options: ImportOptions) => {
     );
   }
 
+  const fromPath = path.resolve(options.from);
+
+  try {
+    const fromStat = await stat(fromPath);
+
+    if (!fromStat.isDirectory()) {
+      throw new Error(`Import source is not a directory: ${fromPath}`);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Import source")) {
+      throw error;
+    }
+
+    throw new Error(`Import source directory does not exist: ${fromPath}`, {
+      cause: error,
+    });
+  }
+
   const [loadedConfig, repoDirs] = await Promise.all([
     loadConfig(rootDir),
-    scanGitReposUnder(options.from, options.maxDepth),
+    scanGitReposUnder(fromPath, options.maxDepth, rootDir),
   ]);
 
   let config = loadedConfig;
@@ -367,60 +523,21 @@ export const runImport = async (options: ImportOptions) => {
   );
 
   const { items, toImport } = classifyExternalRepos(inspected, config, options);
+  let hasErrors = false;
 
   if (options.apply === true && toImport.length > 0) {
-    config = await appendReposToConfigFile(rootDir, toImport);
-
-    if (options.clone) {
-      await Promise.all(
-        toImport.map(async (entry) => {
-          const relPath = getRepoRelativePath(config, entry);
-          const targetDir = resolveSafePath(rootDir, relPath);
-
-          if (!(await isGitRepo(targetDir))) {
-            await cloneRepo(entry.url, targetDir, entry.branch);
-          }
-        })
-      );
-    }
-
-    await syncGitignore(rootDir, config);
-    const docChanges = await planDocsChanges(rootDir, config);
-    await applyDocsChanges(docChanges);
+    ({ config, hasErrors } = await applyImportedRepos(
+      rootDir,
+      toImport,
+      items,
+      options.clone
+    ));
   }
 
-  if (options.json === true) {
-    console.log(
-      JSON.stringify(
-        {
-          items,
-          applied: options.apply === true,
-          from: path.resolve(options.from),
-        },
-        null,
-        2
-      )
-    );
+  printImportResults(items, options, config.settings.reposDir, hasErrors);
 
-    return items;
-  }
-
-  if (items.length === 0) {
-    console.log(`No git repositories found under ${options.from}.`);
-
-    return items;
-  }
-
-  for (const item of items) {
-    console.log(
-      `[${item.status}] ${item.name} -> ${item.url || item.sourcePath}`
-    );
-  }
-
-  if (options.apply !== true && items.some((i) => i.status === "candidate")) {
-    console.log(
-      `\nRe-run with --apply to register and clone into ${config.settings.reposDir}/.`
-    );
+  if (hasErrors) {
+    process.exitCode = 1;
   }
 
   return items;
