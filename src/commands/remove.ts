@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 
 import type { Command } from "commander";
 
@@ -26,15 +26,22 @@ const assertSafeToDelete = async (
   relPath: string,
   targetDir: string
 ) => {
-  let entries: string[];
+  let targetStat: Awaited<ReturnType<typeof lstat>>;
 
   try {
-    entries = await readdir(targetDir);
+    targetStat = await lstat(targetDir);
   } catch {
     return;
   }
 
-  const [status, localWork] = await Promise.all([
+  if (!targetStat.isDirectory()) {
+    throw new Error(
+      `Refusing to delete "${name}" (${relPath}): path is not a git repository directory. Pass --force to delete anyway.`
+    );
+  }
+
+  const [entries, status, localWork] = await Promise.all([
+    readdir(targetDir),
     getRepoStatus(targetDir),
     checkLocalOnlyWork(targetDir),
   ]);

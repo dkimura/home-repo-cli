@@ -5,7 +5,9 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
@@ -283,11 +285,15 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
         brokenDir
       );
 
+      const symlinkedGhq = path.join(sandbox, "ghq-link");
+      await symlink(ghqDir, symlinkedGhq);
+      const realHomeDir = await realpath(homeDir);
+
       const results = await runImport({
         apply: true,
         clone: true,
-        cwd: homeDir,
-        from: ghqDir,
+        cwd: realHomeDir,
+        from: symlinkedGhq,
         maxDepth: 4,
       });
 

@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Command } from "commander";
@@ -261,13 +261,24 @@ const listChildDirectories = async (dir: string, excludedRoot: string) => {
   }
 };
 
+const safeRealpath = async (target: string) => {
+  try {
+    return await realpath(target);
+  } catch {
+    return path.resolve(target);
+  }
+};
+
 const scanGitReposUnder = async (
   baseDir: string,
   maxDepth: number,
   excludedRoot: string
 ) => {
-  const resolvedBase = path.resolve(baseDir);
-  const resolvedExcluded = path.resolve(excludedRoot);
+  const [resolvedBase, resolvedExcluded] = await Promise.all([
+    safeRealpath(baseDir),
+    safeRealpath(excludedRoot),
+  ]);
+
   const found: string[] = [];
 
   const expandFrontier = async (frontier: string[], depth: number) => {
@@ -279,18 +290,24 @@ const scanGitReposUnder = async (
 
     await Promise.all(
       frontier.map(async (dir) => {
-        if (isInsideOrSameDir(dir, resolvedExcluded)) {
+        const realDir = await safeRealpath(dir);
+
+        if (isInsideOrSameDir(realDir, resolvedExcluded)) {
           return;
         }
 
-        if (depth > 0 && (await isGitRepo(dir))) {
-          found.push(dir);
+        if (depth > 0 && (await isGitRepo(realDir))) {
+          found.push(realDir);
 
           return;
         }
 
         if (depth < maxDepth) {
-          const children = await listChildDirectories(dir, resolvedExcluded);
+          const children = await listChildDirectories(
+            realDir,
+            resolvedExcluded
+          );
+
           nextFrontier.push(...children);
         }
       })
