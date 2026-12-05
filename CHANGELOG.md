@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/dkimura/home-repo-cli/compare/v0.1.3...v0.2.0) (2026-12-05)
+
+
+### Features
+
+* **skills:** add home-repo Agent Skill and README installation guide ([#9](https://github.com/dkimura/home-repo-cli/issues/9)) ([2926bbd](https://github.com/dkimura/home-repo-cli/commit/2926bbd2c7e06c98f461feb342755928fdedca5c))
+
 ## [0.1.3](https://github.com/dkimura/home-repo-cli/compare/v0.1.2...v0.1.3) (2026-12-05)
 
 
