@@ -1,6 +1,6 @@
 ---
 name: home-repo
-description: "Operate a Home Repo with the home-repo CLI (home-repo.yaml, child repos under repos/, generated AGENTS.md and CLAUDE.md, shared skills). Use when initializing a Home Repo, adding, adopting, importing, or removing child repos, syncing repos, docs, or skills, running preflight before cross-repo work, or diagnosing problems with status or doctor."
+description: "Operate a Home Repo with the home-repo CLI (home-repo.yaml, child repos under repos/, generated AGENTS.md and CLAUDE.md, shared skills). Use when initializing a Home Repo, adding, adopting, importing, or removing child repos, importing skills from child repos, syncing repos, docs, or skills, running preflight before cross-repo work, or diagnosing problems with status or doctor."
 ---
 
 # home-repo
@@ -17,7 +17,7 @@ Run `home-repo <command>`, or `npx @dkimura/home-repo-cli <command>` when it is 
   - the block between `# home-repo:start` and `# home-repo:end` in `.gitignore`
 - Change the `repos` list only with `add`, `adopt`, `import`, and `remove`. They validate the manifest and regenerate docs.
 - No command edits `areas`, `settings`, `agentFiles`, `skills`, or the fields of an existing repo. Edit those in `home-repo.yaml`, then run `home-repo docs generate` and `home-repo doctor`. `home-repo schema` prints the JSON Schema for the file.
-- Preview before you write. Pass `--dry-run` to `sync`, `adopt`, `docs generate`, or `skills sync`. Run `import` without `--apply` first.
+- Preview before you write. Pass `--dry-run` to `sync`, `adopt`, `docs generate`, or `skills sync`. Run `import` and `skills import` without `--apply` first.
 - Pass `--json` when you read results. `init`, `add`, `remove`, and `schema` have no `--json`.
 - Ask the user before you run `home-repo remove <name> --delete-files --force`. `--force` skips the check for uncommitted changes, unpushed commits, and stashes, then deletes the clone.
 - Ask the user before you run `home-repo init --force` in an existing Home Repo. It resets `home-repo.yaml` to defaults with an empty `repos` list.
@@ -81,12 +81,17 @@ home-repo docs generate --check
 Each shared skill is `skills/<name>/SKILL.md` with `name` and `description` in its YAML frontmatter. Edit skills there. The sync targets (`.claude/skills` and `.agents/skills` by default) hold links or copies.
 
 ```bash
+home-repo skills import --json
+home-repo skills import --apply
 home-repo skills validate --json
 home-repo skills sync --dry-run --json
 home-repo skills sync --prune
 home-repo skills list --json
 ```
 
+- `skills import` scans cloned child repos (`skills`, `.claude/skills`, `.agents/skills`, plus configured skill directories) and previews by default. Pass `--apply` to copy non-conflicting valid skills into `skills.source` (`skills/`). Child repo files are never modified or deleted, and `.git`, `.home-repo-managed`, `node_modules`, `.DS_Store`, `.env`, `.envrc`, `.npmrc`, and `.netrc` files are excluded from copies.
+- `skills import` skips `exists-same`, `exists-conflict`, `repo-conflict`, and `invalid` items safely and exits 0; it exits 1 only on fatal errors (such as an unknown `--repo`) or when any copy ends as `failed`.
+- Use `--repo <name>` and `--skill <name>` (both repeatable; `--skill` matches either the directory name or frontmatter `name`) to resolve cross-repo `repo-conflict` items. Identical copies within the same repo are deduplicated automatically; differing copies within the same repo must be reconciled in that repo first. Ask the user before replacing or renaming an existing Home Repo skill on `exists-conflict`. Run `skills validate` and `skills sync` after importing.
 - Validate before you sync. `skills sync` links every directory that has a `SKILL.md`, even when its frontmatter is invalid.
 - `skills sync` removes stale links only with `--prune`. `home-repo sync` always prunes them.
 - `skills sync` reports a target entry that home-repo did not create as `skipped-conflict` and leaves it in place. Ask the user before you remove or rename it.

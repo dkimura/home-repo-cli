@@ -95,7 +95,10 @@ interface ParsedFrontmatter {
   error?: string;
 }
 
-const parseFrontmatter = (content: string) => {
+/**
+ * Parse YAML frontmatter from a SKILL.md file.
+ */
+export const parseFrontmatter = (content: string) => {
   const match = /^---\r?\n(?<body>[\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
 
   if (match?.groups?.body === undefined || match.groups.body === "") {
@@ -127,6 +130,32 @@ const parseFrontmatter = (content: string) => {
       error: `Failed to parse frontmatter YAML: ${error instanceof Error ? error.message : String(error)}`,
     } satisfies ParsedFrontmatter;
   }
+};
+
+/**
+ * Parse and validate required YAML frontmatter fields (name and description) of a SKILL.md file.
+ */
+export const validateFrontmatter = (content: string) => {
+  const fm = parseFrontmatter(content);
+  const errors: string[] = [];
+
+  if (fm.error !== undefined && fm.error !== "") {
+    errors.push(fm.error);
+  } else {
+    if (fm.name === undefined || fm.name === "") {
+      errors.push("Frontmatter is missing required field: name");
+    }
+
+    if (fm.description === undefined || fm.description === "") {
+      errors.push("Frontmatter is missing required field: description");
+    }
+  }
+
+  return {
+    errors,
+    description: fm.description,
+    name: fm.name,
+  };
 };
 
 export const discoverSkills = async (
@@ -167,27 +196,15 @@ export const discoverSkills = async (
       }
 
       const content = await readFile(skillMdPath, "utf-8");
-      const fm = parseFrontmatter(content);
-
-      if (fm.error !== undefined && fm.error !== "") {
-        errors.push(fm.error);
-      } else {
-        if (fm.name === undefined || fm.name === "") {
-          errors.push("Frontmatter is missing required field: name");
-        }
-
-        if (fm.description === undefined || fm.description === "") {
-          errors.push("Frontmatter is missing required field: description");
-        }
-      }
+      const validated = validateFrontmatter(content);
 
       return {
         dirPath,
-        errors,
-        description: fm.description,
+        description: validated.description,
         dirName: entry.name,
+        errors: validated.errors,
         hasSkillMd: true,
-        name: fm.name,
+        name: validated.name,
       } satisfies DiscoveredSkill;
     })
   );

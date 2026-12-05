@@ -177,6 +177,31 @@ export const assertKnownAreas = (
   }
 };
 
+export const assertKnownRepos = (
+  config: HomeRepoConfig,
+  requestedRepos: readonly string[]
+) => {
+  if (requestedRepos.length === 0) {
+    return;
+  }
+
+  const known = new Set(config.repos.map((repo) => repo.name));
+  const unknown = requestedRepos.filter((name) => !known.has(name));
+
+  if (unknown.length > 0) {
+    const available = [...known].toSorted((a, b) => a.localeCompare(b));
+
+    const availableSuffix =
+      available.length > 0
+        ? ` Available repositories: ${available.join(", ")}.`
+        : " No repositories are configured in home-repo.yaml.";
+
+    throw new Error(
+      `Unknown repository(ies): ${unknown.join(", ")}.${availableSuffix}`
+    );
+  }
+};
+
 export type RepoEntry = z.infer<typeof repoEntrySchema>;
 
 export type HomeRepoConfig = z.infer<typeof homeRepoConfigSchema>;

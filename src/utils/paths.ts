@@ -56,6 +56,15 @@ export const isSafeRelativePath = (relativePath: string) => {
 };
 
 /**
+ * Check whether candidate is the same path as or inside boundaryDir.
+ */
+export const isInsideOrSameDir = (candidate: string, boundaryDir: string) => {
+  const rel = path.relative(boundaryDir, candidate);
+
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+/**
  * Resolve a relative path under baseDir and ensure the result stays inside baseDir.
  */
 export const resolveSafePath = (baseDir: string, relativePath: string) => {

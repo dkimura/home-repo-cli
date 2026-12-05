@@ -18,6 +18,7 @@ import {
   CONFIG_FILENAME,
   findHomeRepoRoot,
   inferRepoNameFromUrl,
+  isInsideOrSameDir,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
@@ -227,12 +228,6 @@ export interface DiscoveredExternalRepo {
   status: ImportStatus;
   detail?: string;
 }
-
-const isInsideOrSameDir = (candidate: string, excludedRoot: string) => {
-  const rel = path.relative(excludedRoot, candidate);
-
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-};
 
 const listChildDirectories = async (dir: string, excludedRoot: string) => {
   try {
