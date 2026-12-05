@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/dkimura/home-repo-cli/compare/v0.1.1...v0.1.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **release:** ignore CHANGELOG.md in oxfmt and remove setup-node registry-url for OIDC publish ([#5](https://github.com/dkimura/home-repo-cli/issues/5)) ([047b1e8](https://github.com/dkimura/home-repo-cli/commit/047b1e8b26c5946d7309c49b7550862a13ed598d))
+
 ## [0.1.1](https://github.com/dkimura/home-repo-cli/compare/v0.1.0...v0.1.1) (2026-12-05)
 
 
