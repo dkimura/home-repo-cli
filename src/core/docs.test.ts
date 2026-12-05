@@ -126,7 +126,7 @@ describe("docs generation & progressive disclosure", () => {
       });
 
       const shrinkPlan = await planDocsChanges(tmpDir, smallConfig);
-      expect(shrinkPlan.filter((c) => c.action === "delete").length).toBe(2);
+      expect(shrinkPlan.filter((c) => c.action === "delete")).toHaveLength(2);
       await applyDocsChanges(shrinkPlan);
 
       expect(await readFile(manualPath, "utf-8")).toBe("# Manual Notes\n");

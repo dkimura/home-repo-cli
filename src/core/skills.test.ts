@@ -64,8 +64,8 @@ describe("skills validation", () => {
       await mkdir(path.join(tmpDir, "skills/empty-skill"), { recursive: true });
 
       const { issues, skills } = await validateSkills(tmpDir, config);
-      expect(skills.length).toBe(4);
-      expect(issues.length).toBe(3);
+      expect(skills).toHaveLength(4);
+      expect(issues).toHaveLength(3);
       expect(
         issues.some(
           (i) =>
@@ -140,7 +140,7 @@ describe("skills sync", () => {
       expect(await pathExists(path.join(externalDir, "SKILL.md"))).toBe(true);
 
       const listed = await listSkillsWithStatus(tmpDir, config);
-      expect(listed.length).toBe(1);
+      expect(listed).toHaveLength(1);
       expect(
         listed[0]?.targets.find((t) => t.target === ".claude/skills")?.state
       ).toBe("synced");

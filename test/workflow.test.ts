@@ -76,11 +76,11 @@ describe("home-repo end-to-end workflow", () => {
       expect(await runDocsGenerate({ check: true, cwd: homeDir })).toBe(true);
 
       const report = await collectStatus({ cwd: homeDir });
-      expect(report.repos.length).toBe(2);
+      expect(report.repos).toHaveLength(2);
       expect(report.repos.every((r) => r.git.exists && !r.git.dirty)).toBe(
         true
       );
-      expect(report.docsOutOfDate.length).toBe(0);
+      expect(report.docsOutOfDate).toHaveLength(0);
 
       await writeFile(
         path.join(homeDir, "repos/storefront/dirty.txt"),
@@ -98,7 +98,7 @@ describe("home-repo end-to-end workflow", () => {
 
       await runRemove("storefront", { cwd: homeDir, deleteFiles: true });
       const afterRemove = await collectStatus({ cwd: homeDir });
-      expect(afterRemove.repos.length).toBe(1);
+      expect(afterRemove.repos).toHaveLength(1);
       expect(afterRemove.repos[0]?.name).toBe("payments-api");
     } finally {
       await rm(sandbox, { force: true, recursive: true });

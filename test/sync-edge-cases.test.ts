@@ -233,7 +233,7 @@ describe("sync edge cases", () => {
 
       const status = await collectStatus({ cwd: nestedDir });
       expect(status.rootDir).toBe(homeDir);
-      expect(status.repos.length).toBe(1);
+      expect(status.repos).toHaveLength(1);
       expect(status.repos[0]?.git.exists).toBe(true);
     } finally {
       await rm(sandbox, { force: true, recursive: true });
