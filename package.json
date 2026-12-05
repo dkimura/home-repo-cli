@@ -1,6 +1,6 @@
 {
   "name": "@dkimura/home-repo-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Declarative CLI for managing a sandbox-friendly Home Repo pattern",
   "license": "MIT",
   "repository": {
