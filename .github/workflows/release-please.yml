@@ -39,7 +39,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
-          registry-url: "https://registry.npmjs.org"
       - name: Verify release tag matches package.json version
         run: |
           TAG="${{ needs.release-please.outputs.tag_name }}"
