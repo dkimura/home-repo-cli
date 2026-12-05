@@ -106,7 +106,7 @@ repos:
 ## Platform Support
 
 - **0.x supports macOS and Linux** (including WSL). Native Windows is not currently supported.
-- Requires **Node.js >= 20** (or **Bun >= 1.1**) and `git`.
+- Requires **Node.js >= 24** (or **Bun >= 1.1**) and `git`.
 
 ## Development
 

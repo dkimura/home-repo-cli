@@ -27,7 +27,7 @@ bun run build    # Bundle dist/index.js for Node/Bun
 
 ## Toolchain & Conventions
 
-- **Runtime & Hooks**: `bun`, `hk`, and `pkl` are pinned in `mise.toml`. Git hooks (`pre-commit` / `pre-push`) are managed by `hk.pkl` (`oxlint --type-aware --type-check` and `oxfmt`) via `hk install --mise`. Keep runtime code compatible with Node.js >= 20 standard APIs (`node:*`).
+- **Runtime & Hooks**: `bun`, `hk`, and `pkl` are pinned in `mise.toml`. Git hooks (`pre-commit` / `pre-push`) are managed by `hk.pkl` (`oxlint --type-aware --type-check` and `oxfmt`) via `hk install --mise`. Keep runtime code compatible with Node.js >= 24 standard APIs (`node:*`).
 - **Exact dependency pinning**: Always install packages with exact versions (`bun add --exact` / `bun add -D --exact`).
 - **Lint & Typecheck**: Handled together by `oxlint --type-aware --type-check` (`oxlint-tsgolint`) with Ultracite presets (`core`, `anti-slop`, `landmines`, `js-plugins`, `gdp`) plus `node` and `perf` rules. Do not weaken or disable rules to make checks pass.
 - **Key code rules to follow**:
