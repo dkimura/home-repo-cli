@@ -10,6 +10,7 @@ import {
 } from "../utils/paths.ts";
 import {
   appendRepoToConfigFile,
+  generateConfigJsonSchema,
   homeRepoConfigSchema,
   removeRepoFromConfigFile,
 } from "./config.ts";
@@ -167,5 +168,13 @@ describe("homeRepoConfigSchema", () => {
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }
+  });
+
+  test("generateConfigJsonSchema emits draft 2020-12 JSON Schema with additionalProperties: false", () => {
+    const schema = generateConfigJsonSchema();
+    expect(schema.$schema).toContain("2020-12");
+    expect(schema.additionalProperties).toBe(false);
+    expect(schema.properties).toHaveProperty("repos");
+    expect(schema.properties).toHaveProperty("settings");
   });
 });

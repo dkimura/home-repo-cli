@@ -10,7 +10,7 @@ Guidelines for coding agents working in `home-repo-cli`.
 
 - `src/index.ts` — CLI entrypoint (`#!/usr/bin/env node`)
 - `src/cli.ts` — Commander program wiring
-- `src/commands/` — Subcommands (`init`, `add`, `remove`, `sync`, `status`, `docs`, `skills`, `doctor`) and colocated command tests
+- `src/commands/` — Subcommands (`init`, `add`, `adopt`, `import`, `remove`, `sync`, `status`, `preflight`, `docs`, `skills`, `doctor`, `schema`) and colocated command tests
 - `src/core/` — Core logic (`config`, `git`, `gitignore`, `docs`, `skills`) and colocated unit tests
 - `src/utils/` — Path safety, string helpers, bounded concurrency
 - `test/` — End-to-end and multi-repo integration tests using real local bare git repositories

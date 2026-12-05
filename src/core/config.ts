@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import YAML from "yaml";
-import { z } from "zod";
+import { z } from "zod/v4";
 
 import {
   CONFIG_FILENAME,
@@ -46,8 +46,12 @@ export const areaConfigSchema = z.strictObject({
   description: z.string().optional(),
 });
 
+const DEFAULT_AREAS_DIR = "docs/areas";
+const DEFAULT_CLAUDE_SKILLS_DIR = ".claude/skills";
+const DEFAULT_AGENTS_SKILLS_DIR = ".agents/skills";
+
 export const settingsSchema = z.strictObject({
-  areasDir: safeRelativePathSchema.default("docs/areas"),
+  areasDir: safeRelativePathSchema.default(DEFAULT_AREAS_DIR),
   concurrency: z.number().int().min(1).max(32).default(4),
   progressiveDisclosureThreshold: z.number().int().min(1).default(20),
   reposDir: safeRelativePathSchema.default("repos"),
@@ -59,7 +63,7 @@ export const claudeFileSchema = z.strictObject({
 });
 
 export const agentFilesSchema = z.strictObject({
-  claude: claudeFileSchema.default({}),
+  claude: claudeFileSchema.default({ enabled: true, mode: "pointer" }),
   primary: safeRelativePathSchema.default("AGENTS.md"),
 });
 
@@ -69,27 +73,41 @@ export const skillsConfigSchema = z.strictObject({
   source: safeRelativePathSchema.default("skills"),
   targets: z
     .array(safeRelativePathSchema)
-    .default([".claude/skills", ".agents/skills"]),
+    .default([DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR]),
 });
 
 export const homeRepoConfigSchema = z
   .strictObject({
-    agentFiles: agentFilesSchema.default({}),
+    agentFiles: agentFilesSchema.default({
+      claude: { enabled: true, mode: "pointer" },
+      primary: "AGENTS.md",
+    }),
     areas: z.record(areaKeySchema, areaConfigSchema).default({}),
     repos: z.array(repoEntrySchema).default([]),
-    settings: settingsSchema.default({}),
-    skills: skillsConfigSchema.default({}),
+    settings: settingsSchema.default({
+      areasDir: DEFAULT_AREAS_DIR,
+      concurrency: 4,
+      progressiveDisclosureThreshold: 20,
+      reposDir: "repos",
+    }),
+    skills: skillsConfigSchema.default({
+      gitignoreTargets: true,
+      mode: "symlink",
+      source: "skills",
+      targets: [DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR],
+    }),
     version: z.literal(1).default(1),
   })
-  .superRefine((config, ctx) => {
+  .check((ctx) => {
+    const config = ctx.value;
     const seenNames = new Set<string>();
     const seenPaths = new Set<string>();
-    const customCode = z.ZodIssueCode.custom;
 
     for (const [index, repo] of config.repos.entries()) {
       if (seenNames.has(repo.name)) {
-        ctx.addIssue({
-          code: customCode,
+        ctx.issues.push({
+          code: "custom",
+          input: repo.name,
           message: `Duplicate repository name: "${repo.name}"`,
           path: ["repos", index, "name"],
         });
@@ -100,16 +118,18 @@ export const homeRepoConfigSchema = z
       const relPath = toPosixPath(repo.path ?? repo.name);
 
       if (!isSafeRelativePath(relPath)) {
-        ctx.addIssue({
-          code: customCode,
+        ctx.issues.push({
+          code: "custom",
+          input: relPath,
           message: `Invalid repository path derived from "${relPath}"`,
           path: ["repos", index, repo.path === undefined ? "name" : "path"],
         });
       }
 
       if (seenPaths.has(relPath)) {
-        ctx.addIssue({
-          code: customCode,
+        ctx.issues.push({
+          code: "custom",
+          input: relPath,
           message: `Duplicate repository target path: "${relPath}"`,
           path: ["repos", index, "path"],
         });
@@ -118,6 +138,9 @@ export const homeRepoConfigSchema = z
       seenPaths.add(relPath);
     }
   });
+
+export const generateConfigJsonSchema = () =>
+  z.toJSONSchema(homeRepoConfigSchema, { target: "draft-2020-12" });
 
 export type RepoEntry = z.infer<typeof repoEntrySchema>;
 
@@ -156,7 +179,7 @@ export const renderInitialConfigYaml = (options?: {
     version: 1,
     settings: {
       reposDir: "repos",
-      areasDir: "docs/areas",
+      areasDir: DEFAULT_AREAS_DIR,
       progressiveDisclosureThreshold: 20,
       concurrency: 4,
     },
@@ -169,7 +192,7 @@ export const renderInitialConfigYaml = (options?: {
     },
     skills: {
       source: "skills",
-      targets: [".claude/skills", ".agents/skills"],
+      targets: [DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR],
       mode: "symlink",
       gitignoreTargets: true,
     },

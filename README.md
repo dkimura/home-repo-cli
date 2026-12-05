@@ -51,14 +51,18 @@ home-repo doctor
 | --- | --- |
 | `home-repo init [--no-claude] [--force]` | Initialize `home-repo.yaml`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, and `skills/` |
 | `home-repo add <url> [options]` | Add a child repo (`--name`, `--desc`, `--area`, `--hint`, `--branch`, `--path`, `--no-sync`) |
+| `home-repo adopt [--area <name>] [--dry-run] [--json]` | Register unregistered git repos already present under `repos/` |
+| `home-repo import --from <dir> [--apply] [--no-clone] [--json]` | Scan an existing directory (e.g. `ghq` root) and import repos into `repos/` |
 | `home-repo remove <name> [--delete-files] [--force]` | Remove a child repo from manifest (blocks deleting dirty/unpushed clones unless `--force`) |
-| `home-repo sync [options]` | Sync repos, `.gitignore`, docs, and skills (`--pull`, `--repos-only`, `--docs-only`, `--skills-only`, `--dry-run`, `--concurrency`) |
+| `home-repo sync [options]` | Sync repos, `.gitignore`, docs, and skills (`--pull`, `--area <name>`, `--repos-only`, `--docs-only`, `--skills-only`, `--dry-run`, `--json`, `--concurrency`) |
 | `home-repo status [--json] [--area <name>] [--dirty-only]` | Show status of child repos and generated docs |
-| `home-repo docs generate [--check] [--dry-run]` | Regenerate `AGENTS.md`, `CLAUDE.md`, and area files (`--check` exits non-zero on drift) |
+| `home-repo preflight [--no-fetch] [--strict] [--area <name>] [--json]` | Verify repos (clean, up to date, branch match) and docs before cross-repo work |
+| `home-repo docs generate [--check] [--dry-run] [--json]` | Regenerate `AGENTS.md`, `CLAUDE.md`, and area files (`--check` exits non-zero on drift) |
 | `home-repo skills list [--json]` | List shared skills and target sync state |
-| `home-repo skills sync [--prune] [--dry-run]` | Sync `skills/` to configured harness targets |
-| `home-repo skills validate` | Validate `SKILL.md` presence, YAML frontmatter, and unique names |
+| `home-repo skills sync [--prune] [--dry-run] [--json]` | Sync `skills/` to configured harness targets |
+| `home-repo skills validate [--json]` | Validate `SKILL.md` presence, YAML frontmatter, and unique names |
 | `home-repo doctor [--json]` | Run health checks across environment, config, docs, repos, and skills |
+| `home-repo schema [--out <file>]` | Output JSON Schema for `home-repo.yaml` editor validation & autocomplete |
 
 ## Manifest Example (`home-repo.yaml`)
 
@@ -75,7 +79,7 @@ agentFiles:
   primary: AGENTS.md
   claude:
     enabled: true
-    mode: pointer # "pointer" | "mirror"
+    mode: pointer # "pointer" | "mirror" | "symlink"
 
 skills:
   source: skills

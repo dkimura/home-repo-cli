@@ -8,6 +8,7 @@ import { registerDoctorCommand } from "./commands/doctor.ts";
 import { registerInitCommand } from "./commands/init.ts";
 import { registerPreflightCommand } from "./commands/preflight.ts";
 import { registerRemoveCommand } from "./commands/remove.ts";
+import { registerSchemaCommand } from "./commands/schema.ts";
 import { registerSkillsCommand } from "./commands/skills.ts";
 import { registerStatusCommand } from "./commands/status.ts";
 import { registerSyncCommand } from "./commands/sync.ts";
@@ -30,6 +31,7 @@ export const createProgram = () => {
   registerDocsCommand(program);
   registerSkillsCommand(program);
   registerDoctorCommand(program);
+  registerSchemaCommand(program);
 
   return program;
 };
