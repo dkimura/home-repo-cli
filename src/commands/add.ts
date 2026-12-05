@@ -3,6 +3,7 @@ import type { Command } from "commander";
 import type { RepoEntry } from "../core/config.ts";
 import {
   appendRepoToConfigFile,
+  formatZodIssues,
   getRepoRelativePath,
   homeRepoConfigSchema,
   loadConfig,
@@ -77,10 +78,18 @@ export const runAdd = async (url: string, options: AddOptions) => {
 
   const entry = buildRepoEntry(name, url, options);
 
-  const candidateConfig = homeRepoConfigSchema.parse({
+  const candidateResult = homeRepoConfigSchema.safeParse({
     ...config,
     repos: [...config.repos, entry],
   });
+
+  if (!candidateResult.success) {
+    throw new Error(
+      `Invalid repository options:\n${formatZodIssues(candidateResult.error.issues)}`
+    );
+  }
+
+  const candidateConfig = candidateResult.data;
 
   const relPath = getRepoRelativePath(candidateConfig, entry);
   const targetDir = resolveSafePath(rootDir, relPath);

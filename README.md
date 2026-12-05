@@ -8,7 +8,7 @@ Keep your shared skills, `AGENTS.md` / `CLAUDE.md`, and cross-repo docs in one H
 
 - **Declarative manifest (`home-repo.yaml`)**: Single source of truth for child repos, areas, agent docs, and shared skills.
 - **Sandbox-friendly layout**: Clones all child repos under `repos/` (configurable) and manages `.gitignore` blocks automatically.
-- **Non-destructive doc generation**: Updates only the `<!-- home-repo:other-repos:start -->` ... `<!-- home-repo:other-repos:end -->` section in `AGENTS.md`, plus `CLAUDE.md` (`pointer` or `mirror` mode).
+- **Non-destructive doc generation**: Updates only the `<!-- home-repo:other-repos:start -->` ... `<!-- home-repo:other-repos:end -->` section in `AGENTS.md`, plus `CLAUDE.md` (`pointer`, `mirror`, or `symlink` mode).
 - **Progressive disclosure**: Automatically splits pointers into per-area files under `docs/areas/<area>.md` once repo count exceeds `progressiveDisclosureThreshold` (default: 20), and cleans up stale generated files.
 - **Shared skills management**: Discovers `skills/<name>/SKILL.md`, validates frontmatter and unique names, and syncs to agent harness targets (`.claude/skills`, `.agents/skills`) via relative symlinks or copy mode without touching unmanaged external skills.
 - **Safe git sync & diagnostics**: `sync` defaults to `fetch --prune` (`--pull` only fast-forwards clean repos); `doctor` audits git, config, `.gitignore`, docs, unregistered dirs, skills, and broken symlinks.
