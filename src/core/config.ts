@@ -26,7 +26,7 @@ const areaKeySchema = z
       "Area name must contain only alphanumeric characters, '.', '_', or '-'",
   });
 
-export const repoEntrySchema = z.object({
+export const repoEntrySchema = z.strictObject({
   area: areaKeySchema.optional(),
   branch: z
     .string()
@@ -39,32 +39,31 @@ export const repoEntrySchema = z.object({
   hint: z.string().optional(),
   name: z.string().min(1),
   path: safeRelativePathSchema.optional(),
-  tags: z.array(z.string().min(1)).optional(),
   url: z.string().min(1),
 });
 
-export const areaConfigSchema = z.object({
+export const areaConfigSchema = z.strictObject({
   description: z.string().optional(),
 });
 
-export const settingsSchema = z.object({
+export const settingsSchema = z.strictObject({
   areasDir: safeRelativePathSchema.default("docs/areas"),
   concurrency: z.number().int().min(1).max(32).default(4),
   progressiveDisclosureThreshold: z.number().int().min(1).default(20),
   reposDir: safeRelativePathSchema.default("repos"),
 });
 
-export const claudeFileSchema = z.object({
+export const claudeFileSchema = z.strictObject({
   enabled: z.boolean().default(true),
   mode: z.enum(["pointer", "mirror"]).default("pointer"),
 });
 
-export const agentFilesSchema = z.object({
+export const agentFilesSchema = z.strictObject({
   claude: claudeFileSchema.default({}),
   primary: safeRelativePathSchema.default("AGENTS.md"),
 });
 
-export const skillsConfigSchema = z.object({
+export const skillsConfigSchema = z.strictObject({
   gitignoreTargets: z.boolean().default(true),
   mode: z.enum(["symlink", "copy"]).default("symlink"),
   source: safeRelativePathSchema.default("skills"),
@@ -74,7 +73,7 @@ export const skillsConfigSchema = z.object({
 });
 
 export const homeRepoConfigSchema = z
-  .object({
+  .strictObject({
     agentFiles: agentFilesSchema.default({}),
     areas: z.record(areaKeySchema, areaConfigSchema).default({}),
     repos: z.array(repoEntrySchema).default([]),
@@ -148,10 +147,40 @@ export const createDefaultConfig = (options?: { enableClaude?: boolean }) =>
     version: 1,
   });
 
-export const loadConfig = async (rootDir: string) => {
-  const configPath = path.join(rootDir, CONFIG_FILENAME);
-  const raw = await readFile(configPath, "utf-8");
-  const parsed: unknown = YAML.parse(raw);
+export const renderInitialConfigYaml = (options?: {
+  enableClaude?: boolean;
+}) => {
+  const enableClaude = options?.enableClaude ?? true;
+
+  const doc = new YAML.Document({
+    version: 1,
+    settings: {
+      reposDir: "repos",
+      areasDir: "docs/areas",
+      progressiveDisclosureThreshold: 20,
+      concurrency: 4,
+    },
+    agentFiles: {
+      primary: "AGENTS.md",
+      claude: {
+        enabled: enableClaude,
+        mode: "pointer",
+      },
+    },
+    skills: {
+      source: "skills",
+      targets: [".claude/skills", ".agents/skills"],
+      mode: "symlink",
+      gitignoreTargets: true,
+    },
+    repos: [],
+  });
+
+  return doc.toString({ indent: 2, lineWidth: 100 });
+};
+
+const parseConfigYaml = (rawYaml: string) => {
+  const parsed: unknown = YAML.parse(rawYaml);
   const result = homeRepoConfigSchema.safeParse(parsed ?? {});
 
   if (!result.success) {
@@ -167,14 +196,134 @@ export const loadConfig = async (rootDir: string) => {
   return result.data;
 };
 
+export const loadConfig = async (rootDir: string) => {
+  const configPath = path.join(rootDir, CONFIG_FILENAME);
+  const raw = await readFile(configPath, "utf-8");
+
+  return parseConfigYaml(raw);
+};
+
+interface SerializedConfig {
+  version: 1;
+  settings: HomeRepoConfig["settings"];
+  agentFiles: HomeRepoConfig["agentFiles"];
+  skills: HomeRepoConfig["skills"];
+  areas?: HomeRepoConfig["areas"];
+  repos: HomeRepoConfig["repos"];
+}
+
 export const saveConfig = async (rootDir: string, config: HomeRepoConfig) => {
   const validated = homeRepoConfigSchema.parse(config);
   const configPath = path.join(rootDir, CONFIG_FILENAME);
 
-  const content = YAML.stringify(validated, {
+  const ordered: SerializedConfig = {
+    agentFiles: validated.agentFiles,
+    repos: validated.repos,
+    settings: validated.settings,
+    skills: validated.skills,
+    version: validated.version,
+  };
+
+  if (Object.keys(validated.areas).length > 0) {
+    ordered.areas = validated.areas;
+  }
+
+  const content = YAML.stringify(ordered, {
     indent: 2,
     lineWidth: 100,
   });
 
   await writeFile(configPath, content, "utf-8");
+};
+
+export const writeInitialConfig = async (
+  rootDir: string,
+  options?: { enableClaude?: boolean }
+) => {
+  const configPath = path.join(rootDir, CONFIG_FILENAME);
+  const content = renderInitialConfigYaml(options);
+  await writeFile(configPath, content, "utf-8");
+
+  return createDefaultConfig(options);
+};
+
+const toOrderedRepoObject = (entry: RepoEntry) => {
+  const obj: RepoEntry = {
+    name: entry.name,
+    url: entry.url,
+  };
+
+  if (entry.description !== undefined) {
+    obj.description = entry.description;
+  }
+
+  if (entry.area !== undefined) {
+    obj.area = entry.area;
+  }
+
+  if (entry.path !== undefined) {
+    obj.path = entry.path;
+  }
+
+  if (entry.branch !== undefined) {
+    obj.branch = entry.branch;
+  }
+
+  if (entry.hint !== undefined) {
+    obj.hint = entry.hint;
+  }
+
+  return obj;
+};
+
+export const appendRepoToConfigFile = async (
+  rootDir: string,
+  entry: RepoEntry
+) => {
+  const configPath = path.join(rootDir, CONFIG_FILENAME);
+  const raw = await readFile(configPath, "utf-8");
+  const doc = YAML.parseDocument(raw);
+  const existingNode = doc.get("repos", true);
+  const entryNode = doc.createNode(toOrderedRepoObject(entry));
+
+  if (YAML.isSeq(existingNode)) {
+    existingNode.add(entryNode);
+  } else {
+    doc.set("repos", doc.createNode([toOrderedRepoObject(entry)]));
+  }
+
+  const nextYaml = doc.toString({ indent: 2, lineWidth: 100 });
+  const validated = parseConfigYaml(nextYaml);
+  await writeFile(configPath, nextYaml, "utf-8");
+
+  return validated;
+};
+
+export const removeRepoFromConfigFile = async (
+  rootDir: string,
+  name: string
+) => {
+  const configPath = path.join(rootDir, CONFIG_FILENAME);
+  const raw = await readFile(configPath, "utf-8");
+  const doc = YAML.parseDocument(raw);
+  const reposNode = doc.get("repos", true);
+
+  if (!YAML.isSeq(reposNode)) {
+    throw new Error(`Repository "${name}" not found in ${CONFIG_FILENAME}.`);
+  }
+
+  const index = reposNode.items.findIndex(
+    (item) => YAML.isMap(item) && item.get("name") === name
+  );
+
+  if (index === -1) {
+    throw new Error(`Repository "${name}" not found in ${CONFIG_FILENAME}.`);
+  }
+
+  reposNode.items.splice(index, 1);
+  const nextYaml = doc.toString({ indent: 2, lineWidth: 100 });
+  const validated = parseConfigYaml(nextYaml);
+  await writeFile(configPath, nextYaml, "utf-8");
+
+  return validated;
 };

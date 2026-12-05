@@ -7,7 +7,7 @@ import type { Command } from "commander";
 import type { HomeRepoConfig } from "../core/config.ts";
 import { getRepoRelativePath, loadConfig } from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
-import { isGitAvailable } from "../core/git.ts";
+import { isGitAvailable, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { validateSkills } from "../core/skills.ts";
 import {
@@ -67,6 +67,29 @@ const findBrokenSymlinks = async (dirPath: string) => {
   );
 
   return checks.filter((name): name is string => name !== null);
+};
+
+const checkMissingRepos = async (rootDir: string, config: HomeRepoConfig) => {
+  const results = await Promise.all(
+    config.repos.map(async (repo) => {
+      const relPath = getRepoRelativePath(config, repo);
+      const absPath = resolveSafePath(rootDir, relPath);
+      const exists = await isGitRepo(absPath);
+
+      return exists ? null : repo.name;
+    })
+  );
+
+  const missing = results.filter((name): name is string => name !== null);
+
+  return {
+    message:
+      missing.length === 0
+        ? "All configured repositories are cloned"
+        : `Not cloned yet: ${missing.join(", ")} (run "home-repo sync")`,
+    name: "repos-cloned",
+    severity: missing.length === 0 ? "ok" : "warn",
+  } satisfies DoctorCheckResult;
 };
 
 const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
@@ -219,14 +242,21 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     return { checks, hasErrors: true } satisfies DoctorReport;
   }
 
-  const [gitignoreCheck, docsCheck, reposDirCheck, skillsCheck, linksCheck] =
-    await Promise.all([
-      syncGitignore(rootDir, config, true),
-      checkDocsHealth(rootDir, config),
-      checkReposDir(rootDir, config),
-      checkSkillsHealth(rootDir, config),
-      checkSkillLinks(rootDir, config),
-    ]);
+  const [
+    gitignoreCheck,
+    docsCheck,
+    missingReposCheck,
+    reposDirCheck,
+    skillsCheck,
+    linksCheck,
+  ] = await Promise.all([
+    syncGitignore(rootDir, config, true),
+    checkDocsHealth(rootDir, config),
+    checkMissingRepos(rootDir, config),
+    checkReposDir(rootDir, config),
+    checkSkillsHealth(rootDir, config),
+    checkSkillLinks(rootDir, config),
+  ]);
 
   checks.push(
     {
@@ -237,6 +267,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
       severity: gitignoreCheck.changed ? "warn" : "ok",
     },
     docsCheck,
+    missingReposCheck,
     reposDirCheck,
     skillsCheck,
     linksCheck

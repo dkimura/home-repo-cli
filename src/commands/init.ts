@@ -3,7 +3,7 @@ import path from "node:path";
 
 import type { Command } from "commander";
 
-import { createDefaultConfig, saveConfig } from "../core/config.ts";
+import { writeInitialConfig } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { CONFIG_FILENAME, resolveSafePath } from "../utils/paths.ts";
@@ -33,15 +33,14 @@ export const runInit = async (options: InitOptions) => {
     );
   }
 
-  const config = createDefaultConfig({ enableClaude: options.claude });
+  const config = await writeInitialConfig(rootDir, {
+    enableClaude: options.claude,
+  });
+
   const skillsDir = resolveSafePath(rootDir, config.skills.source);
 
-  await Promise.all([
-    saveConfig(rootDir, config),
+  const [, gitignoreResult, docChanges] = await Promise.all([
     mkdir(skillsDir, { recursive: true }),
-  ]);
-
-  const [gitignoreResult, docChanges] = await Promise.all([
     syncGitignore(rootDir, config),
     planDocsChanges(rootDir, config),
   ]);

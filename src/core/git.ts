@@ -124,6 +124,23 @@ export const fetchRepo = async (repoDir: string) => {
   await runGit(["fetch", "--prune"], repoDir);
 };
 
+export const hasUnpushedCommits = async (repoDir: string) => {
+  if (!(await isGitRepo(repoDir))) {
+    return false;
+  }
+
+  try {
+    const { stdout } = await runGit(
+      ["log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"],
+      repoDir
+    );
+
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+};
+
 export interface RepoGitStatus {
   exists: boolean;
   branch?: string;

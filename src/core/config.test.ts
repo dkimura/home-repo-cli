@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 import {
   inferRepoNameFromUrl,
   isSafeRelativePath,
   resolveSafePath,
 } from "../utils/paths.ts";
-import { homeRepoConfigSchema } from "./config.ts";
+import {
+  appendRepoToConfigFile,
+  homeRepoConfigSchema,
+  removeRepoFromConfigFile,
+} from "./config.ts";
 
 describe("paths utilities", () => {
   test("inferRepoNameFromUrl extracts name from SSH, HTTPS, and local paths", () => {
@@ -92,5 +99,73 @@ describe("homeRepoConfigSchema", () => {
     });
 
     expect(unsafeBranch.success).toBe(false);
+  });
+
+  test("rejects unknown keys via strict schema (including typos and removed tags)", () => {
+    const typoSetting = homeRepoConfigSchema.safeParse({
+      settings: { reposdir: "src" },
+    });
+
+    expect(typoSetting.success).toBe(false);
+
+    const unknownRoot = homeRepoConfigSchema.safeParse({
+      unknownKey: true,
+    });
+
+    expect(unknownRoot.success).toBe(false);
+
+    const removedTags = homeRepoConfigSchema.safeParse({
+      repos: [
+        {
+          name: "app",
+          tags: ["web"],
+          url: "https://example.com/a.git",
+        },
+      ],
+    });
+
+    expect(removedTags.success).toBe(false);
+  });
+
+  test("appendRepoToConfigFile and removeRepoFromConfigFile preserve YAML comments and key order", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-yaml-"));
+
+    try {
+      const initialYaml = [
+        "# Top-level comment",
+        "version: 1",
+        "settings:",
+        "  # Keep custom reposDir comment",
+        "  reposDir: repos",
+        "repos: []",
+        "",
+      ].join("\n");
+
+      const configPath = path.join(tmpDir, "home-repo.yaml");
+      await writeFile(configPath, initialYaml, "utf-8");
+
+      await appendRepoToConfigFile(tmpDir, {
+        description: "Demo app",
+        name: "demo",
+        url: "https://example.com/demo.git",
+      });
+
+      const afterAdd = await readFile(configPath, "utf-8");
+      expect(afterAdd).toContain("# Top-level comment");
+      expect(afterAdd).toContain("# Keep custom reposDir comment");
+      expect(afterAdd.indexOf("version: 1")).toBeLessThan(
+        afterAdd.indexOf("repos:")
+      );
+      expect(afterAdd).not.toContain("progressiveDisclosureThreshold");
+
+      await removeRepoFromConfigFile(tmpDir, "demo");
+
+      const afterRemove = await readFile(configPath, "utf-8");
+      expect(afterRemove).toContain("# Top-level comment");
+      expect(afterRemove).toContain("# Keep custom reposDir comment");
+      expect(afterRemove).not.toContain("https://example.com/demo.git");
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
   });
 });

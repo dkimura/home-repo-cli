@@ -96,7 +96,11 @@ describe("home-repo end-to-end workflow", () => {
         pullSummary.repos.find((r) => r.name === "payments-api")?.action
       ).toBe("pulled");
 
-      await runRemove("storefront", { cwd: homeDir, deleteFiles: true });
+      await runRemove("storefront", {
+        cwd: homeDir,
+        deleteFiles: true,
+        force: true,
+      });
       const afterRemove = await collectStatus({ cwd: homeDir });
       expect(afterRemove.repos).toHaveLength(1);
       expect(afterRemove.repos[0]?.name).toBe("payments-api");

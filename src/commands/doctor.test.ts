@@ -8,6 +8,7 @@ import { text } from "node:stream/consumers";
 
 import { z } from "zod";
 
+import { runAdd } from "./add.ts";
 import { collectDoctorReport } from "./doctor.ts";
 import { runInit } from "./init.ts";
 
@@ -63,6 +64,28 @@ describe("doctor command", () => {
       expect(unhealthy.checks.find((c) => c.name === "skills")?.severity).toBe(
         "error"
       );
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("warns on configured repositories that are not cloned yet", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-doctor-missing-")
+    );
+
+    try {
+      await runInit({ claude: true, cwd: tmpDir });
+      await runAdd("https://example.com/uncloned.git", {
+        cwd: tmpDir,
+        sync: false,
+      });
+
+      const report = await collectDoctorReport({ cwd: tmpDir });
+      expect(report.hasErrors).toBe(false);
+      expect(
+        report.checks.find((c) => c.name === "repos-cloned")?.severity
+      ).toBe("warn");
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }

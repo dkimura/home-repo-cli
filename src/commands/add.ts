@@ -1,7 +1,12 @@
 import type { Command } from "commander";
 
 import type { RepoEntry } from "../core/config.ts";
-import { getRepoRelativePath, loadConfig, saveConfig } from "../core/config.ts";
+import {
+  appendRepoToConfigFile,
+  getRepoRelativePath,
+  homeRepoConfigSchema,
+  loadConfig,
+} from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { cloneRepo, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
@@ -71,26 +76,33 @@ export const runAdd = async (url: string, options: AddOptions) => {
   }
 
   const entry = buildRepoEntry(name, url, options);
-  config.repos.push(entry);
-  await saveConfig(rootDir, config);
+
+  const candidateConfig = homeRepoConfigSchema.parse({
+    ...config,
+    repos: [...config.repos, entry],
+  });
+
+  const relPath = getRepoRelativePath(candidateConfig, entry);
+  const targetDir = resolveSafePath(rootDir, relPath);
+
+  if (options.sync) {
+    if (await isGitRepo(targetDir)) {
+      console.log(`  - already cloned at ${relPath}`);
+    } else {
+      console.log(`  - cloning into ${relPath}...`);
+      await cloneRepo(entry.url, targetDir, entry.branch);
+    }
+  }
+
+  const updatedConfig = await appendRepoToConfigFile(rootDir, entry);
   console.log(`Added "${name}" (${url}) to ${CONFIG_FILENAME}`);
 
   if (!options.sync) {
     return;
   }
 
-  const relPath = getRepoRelativePath(config, entry);
-  const targetDir = resolveSafePath(rootDir, relPath);
-
-  if (await isGitRepo(targetDir)) {
-    console.log(`  - already cloned at ${relPath}`);
-  } else {
-    console.log(`  - cloning into ${relPath}...`);
-    await cloneRepo(entry.url, targetDir, entry.branch);
-  }
-
-  await syncGitignore(rootDir, config);
-  const docChanges = await planDocsChanges(rootDir, config);
+  await syncGitignore(rootDir, updatedConfig);
+  const docChanges = await planDocsChanges(rootDir, updatedConfig);
   await applyDocsChanges(docChanges);
 
   for (const change of docChanges) {
