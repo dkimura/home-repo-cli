@@ -10,7 +10,7 @@ Keep your shared skills, `AGENTS.md` / `CLAUDE.md`, and cross-repo docs in one H
 - **Sandbox-friendly layout**: Clones all child repos under `repos/` (configurable) and manages `.gitignore` blocks automatically.
 - **Non-destructive doc generation**: Updates only the `<!-- home-repo:other-repos:start -->` ... `<!-- home-repo:other-repos:end -->` section in `AGENTS.md`, plus `CLAUDE.md` (`pointer`, `mirror`, or `symlink` mode).
 - **Progressive disclosure**: Automatically splits pointers into per-area files under `docs/areas/<area>.md` once repo count exceeds `progressiveDisclosureThreshold` (default: 20), and cleans up stale generated files.
-- **Shared skills management**: Discovers `skills/<name>/SKILL.md`, validates frontmatter and unique names, and syncs to agent harness targets (`.claude/skills`, `.agents/skills`) via relative symlinks or copy mode without touching unmanaged external skills.
+- **Shared skills management**: Discovers `skills/<name>/SKILL.md`, validates frontmatter and unique names, imports existing skills from cloned child repos (`skills import`), and syncs to agent harness targets (`.claude/skills`, `.agents/skills`) via relative symlinks or copy mode without touching unmanaged external skills.
 - **Safe git sync & diagnostics**: `sync` defaults to `fetch --prune` (`--pull` only fast-forwards clean repos); `doctor` audits git, config, `.gitignore`, docs, unregistered dirs, skills, and broken symlinks.
 
 ## Quick Start
@@ -59,6 +59,7 @@ home-repo doctor
 | `home-repo preflight [--no-fetch] [--strict] [--area <name>] [--json]` | Verify repos (clean, up to date, branch match) and docs before cross-repo work |
 | `home-repo docs generate [--check] [--dry-run] [--json]` | Regenerate `AGENTS.md`, `CLAUDE.md`, and area files (`--check` exits non-zero on drift) |
 | `home-repo skills list [--json]` | List shared skills and target sync state |
+| `home-repo skills import [--apply] [--repo <name>] [--skill <name>] [--json]` | Scan cloned child repos for skills and copy non-conflicting candidates into `skills/` |
 | `home-repo skills sync [--prune] [--dry-run] [--json]` | Sync `skills/` to configured harness targets |
 | `home-repo skills validate [--json]` | Validate `SKILL.md` presence, YAML frontmatter, and unique names |
 | `home-repo doctor [--json]` | Run health checks across environment, config, docs, repos, and skills |
