@@ -17,6 +17,9 @@ const normalizeDirPattern = (dir: string) => {
   return `${posix}/`;
 };
 
+const countMarkerOccurrences = (text: string, marker: string) =>
+  text.split(marker).length - 1;
+
 export const renderGitignoreBlock = (config: HomeRepoConfig) => {
   const patterns = [normalizeDirPattern(config.settings.reposDir)];
 
@@ -39,20 +42,29 @@ export const updateGitignoreContent = (
     return `${block}\n`;
   }
 
+  const startCount = countMarkerOccurrences(existing, GITIGNORE_START_MARKER);
+  const endCount = countMarkerOccurrences(existing, GITIGNORE_END_MARKER);
+
+  if (startCount === 0 && endCount === 0) {
+    const trimmedEnd = stripTrailingChar(existing, "\n");
+
+    return `${trimmedEnd}\n\n${block}\n`;
+  }
+
   const startIdx = existing.indexOf(GITIGNORE_START_MARKER);
   const endIdx = existing.indexOf(GITIGNORE_END_MARKER);
 
-  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-    const before = existing.slice(0, startIdx);
-    const after = existing.slice(endIdx + GITIGNORE_END_MARKER.length);
-    const merged = `${before}${block}${after}`;
-
-    return merged.endsWith("\n") ? merged : `${merged}\n`;
+  if (startCount !== 1 || endCount !== 1 || endIdx <= startIdx) {
+    throw new Error(
+      `Malformed .gitignore markers: expected exactly one "${GITIGNORE_START_MARKER}" before "${GITIGNORE_END_MARKER}".`
+    );
   }
 
-  const trimmedEnd = stripTrailingChar(existing, "\n");
+  const before = existing.slice(0, startIdx);
+  const after = existing.slice(endIdx + GITIGNORE_END_MARKER.length);
+  const merged = `${before}${block}${after}`;
 
-  return `${trimmedEnd}\n\n${block}\n`;
+  return merged.endsWith("\n") ? merged : `${merged}\n`;
 };
 
 export interface GitignoreSyncResult {

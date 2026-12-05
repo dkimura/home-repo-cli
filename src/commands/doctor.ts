@@ -201,24 +201,55 @@ const checkSkillLinks = async (rootDir: string, config: HomeRepoConfig) => {
   } satisfies DoctorCheckResult;
 };
 
-const checkDocsHealth = async (rootDir: string, config: HomeRepoConfig) => {
-  const docChanges = await planDocsChanges(rootDir, config);
-  const pendingDocLabels: string[] = [];
+const checkGitignoreHealth = async (
+  rootDir: string,
+  config: HomeRepoConfig
+) => {
+  try {
+    const gitignoreCheck = await syncGitignore(rootDir, config, true);
 
-  for (const change of docChanges) {
-    if (change.action !== "unchanged") {
-      pendingDocLabels.push(`${change.relativePath} (${change.action})`);
-    }
+    return {
+      message: gitignoreCheck.changed
+        ? `.gitignore managed block is out of date (run "home-repo sync")`
+        : ".gitignore managed block is up to date",
+      name: "gitignore",
+      severity: gitignoreCheck.changed ? "warn" : "ok",
+    } satisfies DoctorCheckResult;
+  } catch (error) {
+    return {
+      message: error instanceof Error ? error.message : String(error),
+      name: "gitignore",
+      severity: "error",
+    } satisfies DoctorCheckResult;
   }
+};
 
-  return {
-    message:
-      pendingDocLabels.length === 0
-        ? "Agent docs are up to date"
-        : `Out of date: ${pendingDocLabels.join(", ")}`,
-    name: "docs",
-    severity: pendingDocLabels.length === 0 ? "ok" : "warn",
-  } satisfies DoctorCheckResult;
+const checkDocsHealth = async (rootDir: string, config: HomeRepoConfig) => {
+  try {
+    const docChanges = await planDocsChanges(rootDir, config);
+    const pendingDocLabels: string[] = [];
+
+    for (const change of docChanges) {
+      if (change.action !== "unchanged") {
+        pendingDocLabels.push(`${change.relativePath} (${change.action})`);
+      }
+    }
+
+    return {
+      message:
+        pendingDocLabels.length === 0
+          ? "Agent docs are up to date"
+          : `Out of date: ${pendingDocLabels.join(", ")}`,
+      name: "docs",
+      severity: pendingDocLabels.length === 0 ? "ok" : "warn",
+    } satisfies DoctorCheckResult;
+  } catch (error) {
+    return {
+      message: error instanceof Error ? error.message : String(error),
+      name: "docs",
+      severity: "error",
+    } satisfies DoctorCheckResult;
+  }
 };
 
 const checkSkillsHealth = async (rootDir: string, config: HomeRepoConfig) => {
@@ -291,7 +322,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     linksCheck,
     claudeLinkCheck,
   ] = await Promise.all([
-    syncGitignore(rootDir, config, true),
+    checkGitignoreHealth(rootDir, config),
     checkDocsHealth(rootDir, config),
     checkMissingRepos(rootDir, config),
     checkReposDir(rootDir, config),
@@ -301,13 +332,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
   ]);
 
   checks.push(
-    {
-      message: gitignoreCheck.changed
-        ? `.gitignore managed block is out of date (run "home-repo sync")`
-        : ".gitignore managed block is up to date",
-      name: "gitignore",
-      severity: gitignoreCheck.changed ? "warn" : "ok",
-    },
+    gitignoreCheck,
     docsCheck,
     missingReposCheck,
     reposDirCheck,

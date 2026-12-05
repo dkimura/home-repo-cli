@@ -55,12 +55,18 @@ const resolveGitExecutable = async () => {
 export const runGit = async (args: string[], cwd?: string) => {
   const gitBin = await resolveGitExecutable();
 
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+
+  if (cwd !== undefined && cwd !== "") {
+    env.GIT_CEILING_DIRECTORIES = path.dirname(path.resolve(cwd));
+  }
+
   const child = spawn(gitBin, args, {
     cwd,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-    },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -135,21 +141,60 @@ export const getOriginUrl = async (repoDir: string) => {
   }
 };
 
-export const hasUnpushedCommits = async (repoDir: string) => {
+export interface LocalWorkCheck {
+  hasUnpushedCommits: boolean;
+  hasStash: boolean;
+  error?: string;
+}
+
+const runRevListHeadSafe = async (repoDir: string) => {
+  try {
+    return await runGit(
+      ["rev-list", "HEAD", "--not", "--remotes", "--max-count=1"],
+      repoDir
+    );
+  } catch {
+    return { stderr: "", stdout: "" };
+  }
+};
+
+export const checkLocalOnlyWork = async (repoDir: string) => {
   if (!(await isGitRepo(repoDir))) {
-    return false;
+    return {
+      hasStash: false,
+      hasUnpushedCommits: false,
+    } satisfies LocalWorkCheck;
   }
 
   try {
-    const { stdout } = await runGit(
-      ["log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"],
-      repoDir
-    );
+    const [branchesLog, headLog, stashOut] = await Promise.all([
+      runGit(
+        ["log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"],
+        repoDir
+      ),
+      runRevListHeadSafe(repoDir),
+      runGit(["stash", "list"], repoDir),
+    ]);
 
-    return stdout.trim().length > 0;
-  } catch {
-    return false;
+    return {
+      hasStash: stashOut.stdout.trim().length > 0,
+      hasUnpushedCommits:
+        branchesLog.stdout.trim().length > 0 ||
+        headLog.stdout.trim().length > 0,
+    } satisfies LocalWorkCheck;
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      hasStash: false,
+      hasUnpushedCommits: false,
+    } satisfies LocalWorkCheck;
   }
+};
+
+export const hasUnpushedCommits = async (repoDir: string) => {
+  const check = await checkLocalOnlyWork(repoDir);
+
+  return check.hasUnpushedCommits || check.error !== undefined;
 };
 
 export interface RepoGitStatus {

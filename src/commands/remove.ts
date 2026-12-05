@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 
 import type { Command } from "commander";
 
@@ -8,7 +8,7 @@ import {
   removeRepoFromConfigFile,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
-import { getRepoStatus, hasUnpushedCommits } from "../core/git.ts";
+import { checkLocalOnlyWork, getRepoStatus } from "../core/git.ts";
 import {
   CONFIG_FILENAME,
   findHomeRepoRoot,
@@ -26,23 +26,49 @@ const assertSafeToDelete = async (
   relPath: string,
   targetDir: string
 ) => {
-  const [status, unpushed] = await Promise.all([
+  let entries: string[];
+
+  try {
+    entries = await readdir(targetDir);
+  } catch {
+    return;
+  }
+
+  const [status, localWork] = await Promise.all([
     getRepoStatus(targetDir),
-    hasUnpushedCommits(targetDir),
+    checkLocalOnlyWork(targetDir),
   ]);
 
   if (!status.exists) {
+    if (entries.length > 0) {
+      throw new Error(
+        `Refusing to delete "${name}" (${relPath}): directory is not a git repository and is not empty. Pass --force to delete anyway.`
+      );
+    }
+
     return;
   }
 
   const reasons: string[] = [];
 
+  if (status.error !== undefined && status.error !== "") {
+    reasons.push("corrupted or unreadable git repository");
+  }
+
+  if (localWork.error !== undefined && localWork.error !== "") {
+    reasons.push("unverifiable git state");
+  }
+
   if (status.dirty) {
     reasons.push("uncommitted changes");
   }
 
-  if (status.ahead > 0 || unpushed) {
+  if (status.ahead > 0 || localWork.hasUnpushedCommits) {
     reasons.push("unpushed local commits");
+  }
+
+  if (localWork.hasStash) {
+    reasons.push("stashed changes");
   }
 
   if (reasons.length > 0) {
@@ -104,7 +130,7 @@ export const registerRemoveCommand = (program: Command) => {
     )
     .option(
       "-f, --force",
-      "Force deletion even when the repository has uncommitted changes or unpushed commits"
+      "Force deletion even when the repository has uncommitted changes, unpushed commits, or stashes"
     )
     .action(async (name: string, opts: RemoveOptions) => {
       await runRemove(name, opts);
