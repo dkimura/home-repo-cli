@@ -112,11 +112,17 @@ describe("CLI process execution", () => {
       const docsDrift = await runCli(["docs", "generate", "--check"], tmpDir);
       expect(docsDrift.exitCode).toBe(1);
 
-      const syncRes = await runCli(["sync"], tmpDir);
+      const syncRes = await runCli(["sync", "--json"], tmpDir);
       expect(syncRes.exitCode).toBe(0);
+      expect(JSON.parse(syncRes.stdout)).toMatchObject({ hasErrors: false });
 
-      const doctorRes = await runCli(["doctor"], tmpDir);
+      const preflightRes = await runCli(["preflight", "--json"], tmpDir);
+      expect(preflightRes.exitCode).toBe(0);
+      expect(JSON.parse(preflightRes.stdout)).toMatchObject({ ok: true });
+
+      const doctorRes = await runCli(["doctor", "--json"], tmpDir);
       expect(doctorRes.exitCode).toBe(0);
+      expect(JSON.parse(doctorRes.stdout)).toMatchObject({ hasErrors: false });
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }

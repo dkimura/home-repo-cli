@@ -25,6 +25,7 @@ export interface SyncOptions {
   docsOnly?: boolean;
   skillsOnly?: boolean;
   dryRun?: boolean;
+  json?: boolean;
   concurrency?: number;
   cwd?: string;
 }
@@ -160,6 +161,7 @@ const syncReposPhase = async (
     dryRun: boolean;
     pull: boolean;
     prefix: string;
+    quiet: boolean;
   }
 ) => {
   const outcomes = await mapWithConcurrency(
@@ -168,6 +170,10 @@ const syncReposPhase = async (
     async (repo) =>
       await syncSingleRepo(rootDir, config, repo, options.dryRun, options.pull)
   );
+
+  if (options.quiet) {
+    return outcomes;
+  }
 
   if (outcomes.length === 0) {
     console.log("No repositories configured in home-repo.yaml.");
@@ -191,11 +197,12 @@ const syncDocsPhase = async (
   rootDir: string,
   config: HomeRepoConfig,
   dryRun: boolean,
-  prefix: string
+  prefix: string,
+  quiet: boolean
 ) => {
   const gitignoreRes = await syncGitignore(rootDir, config, dryRun);
 
-  if (gitignoreRes.changed) {
+  if (!quiet && gitignoreRes.changed) {
     console.log(
       `${prefix}.gitignore (${gitignoreRes.created ? "created" : "updated"})`
     );
@@ -205,8 +212,10 @@ const syncDocsPhase = async (
   await applyDocsChanges(docChanges, dryRun);
   const pendingDocs = docChanges.filter((c) => c.action !== "unchanged");
 
-  for (const change of pendingDocs) {
-    console.log(`${prefix}${change.relativePath} (${change.action})`);
+  if (!quiet) {
+    for (const change of pendingDocs) {
+      console.log(`${prefix}${change.relativePath} (${change.action})`);
+    }
   }
 
   return {
@@ -219,20 +228,23 @@ const syncSkillsPhase = async (
   rootDir: string,
   config: HomeRepoConfig,
   dryRun: boolean,
-  prefix: string
+  prefix: string,
+  quiet: boolean
 ) => {
   const actions = await syncSkills(rootDir, config, {
     dryRun,
     prune: true,
   });
 
-  const changedSkills = actions.filter((a) => a.action !== "unchanged");
+  if (!quiet) {
+    const changedSkills = actions.filter((a) => a.action !== "unchanged");
 
-  for (const act of changedSkills) {
-    const detail = formatDetailSuffix(act.detail);
-    console.log(
-      `${prefix}[skill:${act.action}] ${act.skill} -> ${act.target}${detail}`
-    );
+    for (const act of changedSkills) {
+      const detail = formatDetailSuffix(act.detail);
+      console.log(
+        `${prefix}[skill:${act.action}] ${act.skill} -> ${act.target}${detail}`
+      );
+    }
   }
 
   return actions;
@@ -250,6 +262,7 @@ export const runSync = async (options: SyncOptions) => {
   const config = await loadConfig(rootDir);
   const dryRun = Boolean(options.dryRun);
   const pull = options.pull === true;
+  const quiet = options.json === true;
   const prefix = dryRun ? "[dry-run] " : "";
 
   const hasScopeFlag =
@@ -266,27 +279,34 @@ export const runSync = async (options: SyncOptions) => {
         dryRun,
         prefix,
         pull,
+        quiet,
         concurrency: options.concurrency ?? config.settings.concurrency,
       })
     : [];
 
   const docsSummary = runDocs
-    ? await syncDocsPhase(rootDir, config, dryRun, prefix)
+    ? await syncDocsPhase(rootDir, config, dryRun, prefix, quiet)
     : { docsChanged: 0, gitignoreChanged: false };
 
   const skillsActions = runSkills
-    ? await syncSkillsPhase(rootDir, config, dryRun, prefix)
+    ? await syncSkillsPhase(rootDir, config, dryRun, prefix, quiet)
     : [];
 
   const hasErrors = repoOutcomes.some((r) => r.action === "failed");
 
-  return {
+  const summary = {
     hasErrors,
     skillsActions,
     docsChanged: docsSummary.docsChanged,
     gitignoreChanged: docsSummary.gitignoreChanged,
     repos: repoOutcomes,
   } satisfies SyncSummary;
+
+  if (options.json === true) {
+    console.log(JSON.stringify(summary, null, 2));
+  }
+
+  return summary;
 };
 
 export const registerSyncCommand = (program: Command) => {
@@ -303,6 +323,7 @@ export const registerSyncCommand = (program: Command) => {
       "--dry-run",
       "Preview changes without modifying files or running git commands"
     )
+    .option("--json", "Output sync summary as JSON")
     .option(
       "-c, --concurrency <number>",
       "Maximum concurrent git operations",

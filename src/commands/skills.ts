@@ -16,10 +16,12 @@ export interface SkillsListOptions {
 export interface SkillsSyncOptions {
   dryRun?: boolean;
   prune?: boolean;
+  json?: boolean;
   cwd?: string;
 }
 
 export interface SkillsValidateOptions {
+  json?: boolean;
   cwd?: string;
 }
 
@@ -78,6 +80,21 @@ export const runSkillsSync = async (options: SkillsSyncOptions) => {
 
   const changed = actions.filter((a) => a.action !== "unchanged");
 
+  if (options.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          actions,
+          dryRun: Boolean(options.dryRun),
+        },
+        null,
+        2
+      )
+    );
+
+    return;
+  }
+
   if (changed.length === 0) {
     console.log("Skills are already synced.");
 
@@ -107,8 +124,25 @@ export const runSkillsValidate = async (options: SkillsValidateOptions) => {
 
   const config = await loadConfig(rootDir);
   const { issues, skills } = await validateSkills(rootDir, config);
+  const ok = issues.length === 0;
 
-  if (issues.length === 0) {
+  if (options.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          issues,
+          ok,
+          count: skills.length,
+        },
+        null,
+        2
+      )
+    );
+
+    return ok;
+  }
+
+  if (ok) {
     console.log(`All ${skills.length} skill(s) are valid.`);
 
     return true;
@@ -141,6 +175,7 @@ export const registerSkillsCommand = (program: Command) => {
     .description("Sync skills from source directory to configured targets")
     .option("--prune", "Remove stale home-repo managed links/copies in targets")
     .option("--dry-run", "Preview changes without modifying files")
+    .option("--json", "Output sync actions as JSON")
     .action(async (opts: SkillsSyncOptions) => {
       await runSkillsSync(opts);
     });
@@ -148,8 +183,9 @@ export const registerSkillsCommand = (program: Command) => {
   skills
     .command("validate")
     .description("Validate SKILL.md presence, frontmatter, and unique names")
-    .action(async () => {
-      const ok = await runSkillsValidate({});
+    .option("--json", "Output validation result as JSON")
+    .action(async (opts: SkillsValidateOptions) => {
+      const ok = await runSkillsValidate(opts);
 
       if (!ok) {
         process.exitCode = 1;

@@ -7,6 +7,7 @@ import { CONFIG_FILENAME, findHomeRepoRoot } from "../utils/paths.ts";
 export interface DocsGenerateOptions {
   check?: boolean;
   dryRun?: boolean;
+  json?: boolean;
   cwd?: string;
 }
 
@@ -24,7 +25,28 @@ export const runDocsGenerate = async (options: DocsGenerateOptions) => {
   const pending = changes.filter((c) => c.action !== "unchanged");
 
   if (options.check === true) {
-    if (pending.length === 0) {
+    const ok = pending.length === 0;
+
+    if (options.json === true) {
+      console.log(
+        JSON.stringify(
+          {
+            ok,
+            changes: pending.map((c) => ({
+              action: c.action,
+              relativePath: c.relativePath,
+            })),
+            check: true,
+          },
+          null,
+          2
+        )
+      );
+
+      return ok;
+    }
+
+    if (ok) {
       console.log("Docs are up to date.");
 
       return true;
@@ -39,7 +61,27 @@ export const runDocsGenerate = async (options: DocsGenerateOptions) => {
     return false;
   }
 
-  await applyDocsChanges(changes, Boolean(options.dryRun));
+  const dryRun = Boolean(options.dryRun);
+  await applyDocsChanges(changes, dryRun);
+
+  if (options.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          dryRun,
+          changes: pending.map((c) => ({
+            action: c.action,
+            relativePath: c.relativePath,
+          })),
+          ok: true,
+        },
+        null,
+        2
+      )
+    );
+
+    return true;
+  }
 
   if (pending.length === 0) {
     console.log("Docs are already up to date.");
@@ -47,7 +89,7 @@ export const runDocsGenerate = async (options: DocsGenerateOptions) => {
     return true;
   }
 
-  const prefix = options.dryRun === true ? "[dry-run] " : "";
+  const prefix = dryRun ? "[dry-run] " : "";
 
   for (const change of pending) {
     console.log(`${prefix}${change.relativePath} (${change.action})`);
@@ -71,6 +113,7 @@ export const registerDocsCommand = (program: Command) => {
       "Exit with non-zero status if generated docs are out of date"
     )
     .option("--dry-run", "Show planned changes without writing files")
+    .option("--json", "Output result as JSON")
     .action(async (opts: DocsGenerateOptions) => {
       const ok = await runDocsGenerate(opts);
 
