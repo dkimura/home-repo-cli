@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/dkimura/home-repo-cli/compare/v0.2.0...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* **skills:** add home-repo skills import migration command ([#11](https://github.com/dkimura/home-repo-cli/issues/11)) ([16f510c](https://github.com/dkimura/home-repo-cli/commit/16f510c77353b409d2f37d848e0e855ab15ed92b))
+
 ## [0.2.0](https://github.com/dkimura/home-repo-cli/compare/v0.1.3...v0.2.0) (2026-12-05)
 
 
