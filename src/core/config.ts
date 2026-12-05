@@ -276,20 +276,24 @@ const toOrderedRepoObject = (entry: RepoEntry) => {
   return obj;
 };
 
-export const appendRepoToConfigFile = async (
+export const appendReposToConfigFile = async (
   rootDir: string,
-  entry: RepoEntry
+  entries: readonly RepoEntry[]
 ) => {
   const configPath = path.join(rootDir, CONFIG_FILENAME);
   const raw = await readFile(configPath, "utf-8");
   const doc = YAML.parseDocument(raw);
   const existingNode = doc.get("repos", true);
-  const entryNode = doc.createNode(toOrderedRepoObject(entry));
 
   if (YAML.isSeq(existingNode)) {
-    existingNode.add(entryNode);
+    for (const entry of entries) {
+      existingNode.add(doc.createNode(toOrderedRepoObject(entry)));
+    }
   } else {
-    doc.set("repos", doc.createNode([toOrderedRepoObject(entry)]));
+    doc.set(
+      "repos",
+      doc.createNode(entries.map((entry) => toOrderedRepoObject(entry)))
+    );
   }
 
   const nextYaml = doc.toString({ indent: 2, lineWidth: 100 });
@@ -298,6 +302,11 @@ export const appendRepoToConfigFile = async (
 
   return validated;
 };
+
+export const appendRepoToConfigFile = async (
+  rootDir: string,
+  entry: RepoEntry
+) => await appendReposToConfigFile(rootDir, [entry]);
 
 export const removeRepoFromConfigFile = async (
   rootDir: string,

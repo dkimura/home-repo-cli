@@ -2,6 +2,7 @@ import { Command } from "commander";
 
 import pkg from "../package.json" with { type: "json" };
 import { registerAddCommand } from "./commands/add.ts";
+import { registerAdoptAndImportCommands } from "./commands/adopt.ts";
 import { registerDocsCommand } from "./commands/docs.ts";
 import { registerDoctorCommand } from "./commands/doctor.ts";
 import { registerInitCommand } from "./commands/init.ts";
@@ -21,6 +22,7 @@ export const createProgram = () => {
 
   registerInitCommand(program);
   registerAddCommand(program);
+  registerAdoptAndImportCommands(program);
   registerRemoveCommand(program);
   registerSyncCommand(program);
   registerStatusCommand(program);

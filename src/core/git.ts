@@ -124,6 +124,17 @@ export const fetchRepo = async (repoDir: string) => {
   await runGit(["fetch", "--prune"], repoDir);
 };
 
+export const getOriginUrl = async (repoDir: string) => {
+  try {
+    const { stdout } = await runGit(["remote", "get-url", "origin"], repoDir);
+    const trimmed = stdout.trim();
+
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+};
+
 export const hasUnpushedCommits = async (repoDir: string) => {
   if (!(await isGitRepo(repoDir))) {
     return false;
