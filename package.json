@@ -33,7 +33,7 @@
   "dependencies": {
     "commander": "15.1.0",
     "yaml": "2.9.1",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@gdp-ts/core": "0.1.0",
