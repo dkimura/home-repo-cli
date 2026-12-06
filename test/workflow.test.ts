@@ -9,25 +9,8 @@ import { runInit } from "../src/commands/init.ts";
 import { runRemove } from "../src/commands/remove.ts";
 import { collectStatus } from "../src/commands/status.ts";
 import { runSync } from "../src/commands/sync.ts";
-import { runGit } from "../src/core/git.ts";
-
-const createSeededBareRepo = async (baseDir: string, name: string) => {
-  const bareDir = path.join(baseDir, `${name}.git`);
-  const workDir = path.join(baseDir, `${name}-seed`);
-
-  await mkdir(bareDir, { recursive: true });
-  await runGit(["init", "--bare", bareDir]);
-
-  await runGit(["clone", bareDir, workDir]);
-  await runGit(["config", "user.email", "test@example.com"], workDir);
-  await runGit(["config", "user.name", "Test User"], workDir);
-  await writeFile(path.join(workDir, "README.md"), `# ${name}\n`, "utf-8");
-  await runGit(["add", "README.md"], workDir);
-  await runGit(["commit", "-m", "Initial commit"], workDir);
-  await runGit(["push", "origin", "HEAD"], workDir);
-
-  return bareDir;
-};
+import { isGitRepo } from "../src/core/git.ts";
+import { createSeededBareRepo } from "./helpers/git.fixture.ts";
 
 describe("home-repo end-to-end workflow", () => {
   test("init -> add -> sync -> status -> dirty pull skip -> remove", async () => {
@@ -104,6 +87,9 @@ describe("home-repo end-to-end workflow", () => {
       const afterRemove = await collectStatus({ cwd: homeDir });
       expect(afterRemove.repos).toHaveLength(1);
       expect(afterRemove.repos[0]?.name).toBe("payments-api");
+      expect(await isGitRepo(path.join(homeDir, "repos/storefront"))).toBe(
+        false
+      );
     } finally {
       await rm(sandbox, { force: true, recursive: true });
     }

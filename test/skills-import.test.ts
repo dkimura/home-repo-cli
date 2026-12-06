@@ -1,15 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import {
-  access,
-  chmod,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -22,6 +14,7 @@ import {
   runSkillsValidate,
 } from "../src/commands/skills.ts";
 import { runGit } from "../src/core/git.ts";
+import { createSeededBareRepo } from "./helpers/git.fixture.ts";
 
 const CLI_ENTRY = path.resolve(import.meta.dir, "../src/index.ts");
 
@@ -54,35 +47,7 @@ const pathExists = async (target: string) => {
   }
 };
 
-const createRepoWithSkills = async (
-  baseDir: string,
-  name: string,
-  skills: Record<string, string>
-) => {
-  const bareDir = path.join(baseDir, `${name}.git`);
-  const workDir = path.join(baseDir, `${name}-seed`);
-
-  await mkdir(bareDir, { recursive: true });
-  await runGit(["init", "--bare", bareDir]);
-  await runGit(["clone", bareDir, workDir]);
-  await runGit(["config", "user.email", "test@example.com"], workDir);
-  await runGit(["config", "user.name", "Test User"], workDir);
-  await writeFile(path.join(workDir, "README.md"), `# ${name}\n`, "utf-8");
-
-  await Promise.all(
-    Object.entries(skills).map(async ([relPath, content]) => {
-      const fullPath = path.join(workDir, relPath);
-      await mkdir(path.dirname(fullPath), { recursive: true });
-      await writeFile(fullPath, content, "utf-8");
-    })
-  );
-
-  await runGit(["add", "."], workDir);
-  await runGit(["commit", "-m", "Add initial skills"], workDir);
-  await runGit(["push", "origin", "HEAD"], workDir);
-
-  return bareDir;
-};
+const createRepoWithSkills = createSeededBareRepo;
 
 describe("home-repo skills import integration", () => {
   test("imports skills from real cloned child repos, preserves child repos untouched, and integrates with validate/sync", async () => {
