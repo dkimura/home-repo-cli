@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -213,7 +214,7 @@ describe("sync edge cases", () => {
       expect(syncSummary.repos[0]?.action).toBe("cloned");
 
       const status = await collectStatus({ cwd: nestedDir });
-      expect(status.rootDir).toBe(homeDir);
+      expect(status.rootDir).toBe(await realpath(homeDir));
       expect(status.repos).toHaveLength(1);
       expect(status.repos[0]?.git.exists).toBe(true);
     } finally {

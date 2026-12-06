@@ -4,12 +4,18 @@ import path from "node:path";
 import type { Command } from "commander";
 
 import {
+  createDefaultConfig,
   DEFAULT_SKILLS_SOURCE_DIR,
   writeInitialConfig,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { CONFIG_FILENAME, resolveSafePath } from "../utils/paths.ts";
+import {
+  assertExistingDirectory,
+  resolveCommandCwd,
+  safeRealpath,
+} from "./shared.ts";
 
 export interface InitOptions {
   claude: boolean;
@@ -17,8 +23,30 @@ export interface InitOptions {
   cwd?: string;
 }
 
+const applyInitialRepoFiles = async (
+  rootDir: string,
+  enableClaude: boolean,
+  docChanges: Awaited<ReturnType<typeof planDocsChanges>>
+) => {
+  const config = await writeInitialConfig(rootDir, { enableClaude });
+  const skillsDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
+
+  const [, gitignoreResult] = await Promise.all([
+    mkdir(skillsDir, { recursive: true }),
+    syncGitignore(rootDir, config),
+  ]);
+
+  await applyDocsChanges(docChanges);
+
+  return gitignoreResult;
+};
+
 export const runInit = async (options: InitOptions) => {
-  const rootDir = path.resolve(options.cwd ?? process.cwd());
+  const rootDir =
+    options.cwd === undefined
+      ? await safeRealpath(process.cwd())
+      : await assertExistingDirectory(options.cwd);
+
   const configPath = path.join(rootDir, CONFIG_FILENAME);
 
   let configExists = false;
@@ -36,19 +64,20 @@ export const runInit = async (options: InitOptions) => {
     );
   }
 
-  const config = await writeInitialConfig(rootDir, {
+  const candidateConfig = createDefaultConfig({
     enableClaude: options.claude,
   });
 
-  const skillsDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
-
-  const [, gitignoreResult, docChanges] = await Promise.all([
-    mkdir(skillsDir, { recursive: true }),
-    syncGitignore(rootDir, config),
-    planDocsChanges(rootDir, config),
+  const [, docChanges] = await Promise.all([
+    syncGitignore(rootDir, candidateConfig, true),
+    planDocsChanges(rootDir, candidateConfig),
   ]);
 
-  await applyDocsChanges(docChanges);
+  const gitignoreResult = await applyInitialRepoFiles(
+    rootDir,
+    options.claude,
+    docChanges
+  );
 
   console.log(`Initialized Home Repo in ${rootDir}`);
   console.log(`  - ${CONFIG_FILENAME}`);
@@ -74,7 +103,9 @@ export const registerInitCommand = (program: Command) => {
     .description("Initialize the current directory as a Home Repo")
     .option("--no-claude", "Disable CLAUDE.md generation")
     .option("-f, --force", "Overwrite existing home-repo.yaml")
-    .action(async (opts: { claude: boolean; force?: boolean }) => {
-      await runInit(opts);
-    });
+    .action(
+      async (opts: { claude: boolean; force?: boolean }, command: Command) => {
+        await runInit({ ...opts, cwd: await resolveCommandCwd(command) });
+      }
+    );
 };
