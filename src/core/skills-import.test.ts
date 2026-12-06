@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { parseConfig } from "./config.ts";
-import { importSkillsFromRepos } from "./skills-import.ts";
+import { getSkillScanDirs, importSkillsFromRepos } from "./skills-import.ts";
 import { MANAGED_COPY_MARKER } from "./skills.ts";
 
 const pathExists = async (target: string) => {
@@ -824,6 +824,69 @@ describe("skills import core", () => {
         await chmod(homeSkillsDir, 0o755);
       }
 
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("rejects directory-cycle symlinks, deduplicates trailing-slash scan dirs, and reports broken skills destination symlink clearly", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-skills-cycles-")
+    );
+
+    try {
+      const homeDir = path.join(tmpDir, "home");
+      const appDir = path.join(homeDir, "repos/app");
+
+      const config = parseConfig({
+        repos: { app: "https://example.com/app.git" },
+        skills: {
+          mode: "symlink",
+          targets: [".claude/skills/", ".agents/skills/"],
+        },
+      });
+
+      const scanDirs = getSkillScanDirs(config);
+      expect(scanDirs).toEqual(["skills", ".claude/skills", ".agents/skills"]);
+
+      await writeSkillFiles(appDir, "skills/self-loop", {
+        "SKILL.md": makeSkillMd("self-loop", "Contains self loop"),
+      });
+      await symlink(".", path.join(appDir, "skills/self-loop/loop"));
+
+      await writeSkillFiles(appDir, "skills/parent-loop", {
+        "SKILL.md": makeSkillMd("parent-loop", "Contains parent loop"),
+        "nested/note.txt": "ok\n",
+      });
+      await symlink("..", path.join(appDir, "skills/parent-loop/nested/up"));
+
+      await writeSkillFiles(appDir, "skills/clean-skill", {
+        "SKILL.md": makeSkillMd("clean-skill", "Valid skill"),
+      });
+
+      const preview = await importSkillsFromRepos(homeDir, config);
+      const byDir = new Map(preview.items.map((item) => [item.dirName, item]));
+
+      expect(byDir.get("self-loop")?.status).toBe("invalid");
+      expect(byDir.get("self-loop")?.detail).toContain("directory cycle");
+      expect(byDir.get("parent-loop")?.status).toBe("invalid");
+      expect(byDir.get("parent-loop")?.detail).toContain("directory cycle");
+      expect(byDir.get("clean-skill")?.status).toBe("candidate");
+
+      await symlink(
+        path.join(tmpDir, "missing-target"),
+        path.join(homeDir, "skills")
+      );
+
+      let brokenErr = "";
+
+      try {
+        await importSkillsFromRepos(homeDir, config, { apply: true });
+      } catch (error) {
+        brokenErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(brokenErr).toContain("broken symlink");
+    } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }
   });
