@@ -19,29 +19,7 @@ import { collectPreflightReport } from "../src/commands/preflight.ts";
 import { collectStatus } from "../src/commands/status.ts";
 import { runSync } from "../src/commands/sync.ts";
 import { pullFastForward, runGit } from "../src/core/git.ts";
-
-interface SeededRepo {
-  bareDir: string;
-  seedDir: string;
-}
-
-const createSeededRepo = async (baseDir: string, name: string) => {
-  const bareDir = path.join(baseDir, `${name}.git`);
-  const seedDir = path.join(baseDir, `${name}-seed`);
-
-  await mkdir(bareDir, { recursive: true });
-  await runGit(["init", "--bare", bareDir]);
-
-  await runGit(["clone", bareDir, seedDir]);
-  await runGit(["config", "user.email", "test@example.com"], seedDir);
-  await runGit(["config", "user.name", "Test User"], seedDir);
-  await writeFile(path.join(seedDir, "README.md"), `# ${name}\n`, "utf-8");
-  await runGit(["add", "README.md"], seedDir);
-  await runGit(["commit", "-m", "Initial commit"], seedDir);
-  await runGit(["push", "origin", "HEAD"], seedDir);
-
-  return { bareDir, seedDir } satisfies SeededRepo;
-};
+import { createSeededRepo } from "./helpers/git.fixture.ts";
 
 const pathExists = async (target: string) => {
   try {

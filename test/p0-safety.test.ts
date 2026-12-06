@@ -15,24 +15,7 @@ import { runInit } from "../src/commands/init.ts";
 import { runRemove } from "../src/commands/remove.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { runGit } from "../src/core/git.ts";
-
-const createSeededBareRepo = async (baseDir: string, name: string) => {
-  const bareDir = path.join(baseDir, `${name}.git`);
-  const workDir = path.join(baseDir, `${name}-seed`);
-
-  await mkdir(bareDir, { recursive: true });
-  await runGit(["init", "--bare", bareDir]);
-
-  await runGit(["clone", bareDir, workDir]);
-  await runGit(["config", "user.email", "test@example.com"], workDir);
-  await runGit(["config", "user.name", "Test User"], workDir);
-  await writeFile(path.join(workDir, "README.md"), `# ${name}\n`, "utf-8");
-  await runGit(["add", "README.md"], workDir);
-  await runGit(["commit", "-m", "Initial commit"], workDir);
-  await runGit(["push", "origin", "HEAD"], workDir);
-
-  return bareDir;
-};
+import { createSeededBareRepo } from "./helpers/git.fixture.ts";
 
 const pathExists = async (target: string) => {
   try {
