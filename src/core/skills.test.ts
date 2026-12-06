@@ -564,4 +564,14 @@ description: Private skill
       }
     }
   );
+
+  test("bundled repository Agent Skill (skills/home-repo/SKILL.md) passes validateSkills", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "../..");
+    const { issues, skills } = await validateSkills(repoRoot, parseConfig({}));
+
+    expect(issues).toEqual([]);
+    const homeRepoSkill = skills.find((s) => s.dirName === "home-repo");
+    expect(homeRepoSkill).toBeDefined();
+    expect(homeRepoSkill?.name).toBe("home-repo");
+  });
 });
