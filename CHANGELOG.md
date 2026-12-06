@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/dkimura/home-repo-cli/compare/v0.3.1...v0.4.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* home-repo.yaml now uses a simplified 4-key schema with `repos` as a name-keyed map instead of an array, flat `claude` and `reposDir` keys, and fixed conventions for removed settings.
+
+### Features
+
+* harden safety/sync reliability and simplify home-repo.yaml schema ([#26](https://github.com/dkimura/home-repo-cli/issues/26)) ([44ddc9f](https://github.com/dkimura/home-repo-cli/commit/44ddc9f75567e48b041e8f99decf635240f4f307))
+
 ## [0.3.1](https://github.com/dkimura/home-repo-cli/compare/v0.3.0...v0.3.1) (2026-12-06)
 
 
