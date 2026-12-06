@@ -2,6 +2,20 @@
   "name": "@dkimura/home-repo-cli",
   "version": "0.4.0",
   "description": "Declarative CLI for managing a sandbox-friendly Home Repo pattern",
+  "keywords": [
+    "agents",
+    "ai-agents",
+    "cli",
+    "git",
+    "home-repo",
+    "monorepo",
+    "multi-repo",
+    "skills"
+  ],
+  "homepage": "https://github.com/dkimura/home-repo-cli#readme",
+  "bugs": {
+    "url": "https://github.com/dkimura/home-repo-cli/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -13,6 +27,7 @@
   },
   "files": [
     "dist",
+    "skills",
     "README.md",
     "LICENSE"
   ],
@@ -24,22 +39,18 @@
     "dev": "bun run src/index.ts",
     "build": "bun build src/index.ts --outdir dist --target node --format esm",
     "test": "bun test",
-    "lint": "oxlint --type-aware --type-check",
+    "lint": "oxlint --type-aware --type-check --deny-warnings",
     "fmt": "oxfmt --write .",
     "fmt:check": "oxfmt --check .",
     "check": "bun run lint && bun run fmt:check",
     "prepublishOnly": "bun run check && bun test && bun run build"
-  },
-  "dependencies": {
-    "commander": "15.1.0",
-    "yaml": "2.9.1",
-    "zod": "4.6.7"
   },
   "devDependencies": {
     "@gdp-ts/core": "0.1.0",
     "@interfere/landmines": "0.4.0",
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
+    "commander": "15.1.0",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-sonarjs": "4.2.3",
     "oxfmt": "0.81.0",
@@ -47,7 +58,9 @@
     "oxlint-plugin-react-doctor": "0.9.23",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2",
-    "ultracite": "8.3.2"
+    "ultracite": "8.3.2",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
   },
   "engines": {
     "node": ">=24"

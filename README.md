@@ -46,14 +46,16 @@ home-repo doctor
 
 ## Commands
 
+Pass `-C, --cwd <dir>` before any subcommand to run as if started in `<dir>`.
+
 | Command | Description |
 | --- | --- |
 | `home-repo init [--no-claude] [--force]` | Initialize `home-repo.yaml`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, and `skills/` |
 | `home-repo add <url> [options]` | Add a child repo (`--name`, `--desc`, `--area`, `--branch`, `--path`, `--no-sync`) |
 | `home-repo adopt [--area <name>] [--dry-run] [--json]` | Register unregistered git repos already present under `repos/` |
-| `home-repo import --from <dir> [--apply] [--no-clone] [--json]` | Scan an existing directory (e.g. `ghq` root) and import repos into `repos/` |
+| `home-repo import --from <dir> [--apply] [--no-clone] [--area <name>] [--max-depth <n>] [--json]` | Scan `<dir>` (including `<dir>` itself if it is a git repo, plus child directories up to `--max-depth`, stopping at each discovered child git repo) and import into `repos/` |
 | `home-repo remove <name> [--delete-files] [--force]` | Remove a child repo from manifest (blocks deleting dirty/unpushed clones unless `--force`) |
-| `home-repo sync [options]` | Sync repos, `.gitignore`, docs, and skills (`--pull`, `--area <name>`, `--repos-only`, `--docs-only`, `--skills-only`, `--dry-run`, `--json`, `--concurrency`) |
+| `home-repo sync [options]` | Sync repos, `.gitignore`, docs, and skills (`--pull`, `--no-prune`, `--area <name>`, `--repos-only`, `--docs-only`, `--skills-only`, `--dry-run`, `--json`, `--concurrency <1-32>`) |
 | `home-repo status [--json] [--area <name>] [--dirty-only]` | Show status of child repos and generated docs |
 | `home-repo preflight [--no-fetch] [--strict] [--area <name>] [--json]` | Verify repos (clean, up to date, branch match) and docs before cross-repo work |
 | `home-repo docs generate [--check] [--dry-run] [--json]` | Regenerate `AGENTS.md`, `CLAUDE.md`, and area files (`--check` exits non-zero on drift) |
@@ -105,7 +107,7 @@ repos:
     path: apps/storefront
 ```
 
-Conventions (not configured in YAML): `AGENTS.md` is the primary agent doc, `docs/areas/` is used for progressive disclosure above 20 repos, `skills/` is the shared skills source directory, and `reposDir` plus `skills.targets` are gitignored automatically. Tune git concurrency with `--concurrency` or `HOME_REPO_CONCURRENCY`.
+Conventions (not configured in YAML): `AGENTS.md` is the primary agent doc, `docs/areas/` is used for progressive disclosure above 20 repos, `skills/` is the shared skills source directory, and `reposDir` plus `skills.targets` are gitignored automatically. Tune git concurrency with `--concurrency` (`1-32`) or `HOME_REPO_CONCURRENCY`, and git command timeout with `HOME_REPO_GIT_TIMEOUT_MS` (default `120000` ms).
 
 ## Agent Skill
 
@@ -125,7 +127,7 @@ home-repo skills validate
 home-repo skills sync
 ```
 
-The npm package does not include `skills/`, so copy it from a git clone. Use one install method per Home Repo. If `.claude/skills/home-repo` or `.agents/skills/home-repo` already exists and `home-repo` did not create it, `home-repo skills sync` reports `skipped-conflict` and leaves it in place.
+The npm package includes `skills/home-repo/SKILL.md`. Use one install method per Home Repo. If `.claude/skills/home-repo` or `.agents/skills/home-repo` already exists and `home-repo` did not create it, `home-repo skills sync` reports `skipped-conflict` and leaves it in place.
 
 ## Platform Support
 
@@ -134,14 +136,14 @@ The npm package does not include `skills/`, so copy it from a git clone. Use one
 
 ## Development
 
-Requires [mise](https://mise.jdx.dev/) (pins `bun`, `hk`, and `pkl` via `mise.toml`).
+Requires [mise](https://mise.jdx.dev/) (pins `bun`, `hk`, `node`, and `pkl` via `mise.toml`).
 
 ```bash
 mise install
 hk install --mise  # Install pre-commit / pre-push git hooks (oxlint + oxfmt)
 bun install
 bun test
-bun run check      # oxlint --type-aware --type-check + oxfmt --check
+bun run check      # oxlint --type-aware --type-check --deny-warnings + oxfmt --check
 bun run fmt        # oxfmt --write .
 bun run build      # bundle CLI to dist/index.js
 ```
