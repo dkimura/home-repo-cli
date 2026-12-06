@@ -31,7 +31,7 @@
     "prepublishOnly": "bun run check && bun test && bun run build"
   },
   "dependencies": {
-    "commander": "13.1.0",
+    "commander": "15.1.0",
     "yaml": "2.9.1",
     "zod": "3.25.76"
   },
