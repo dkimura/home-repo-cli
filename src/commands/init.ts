@@ -3,7 +3,10 @@ import path from "node:path";
 
 import type { Command } from "commander";
 
-import { writeInitialConfig } from "../core/config.ts";
+import {
+  DEFAULT_SKILLS_SOURCE_DIR,
+  writeInitialConfig,
+} from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { CONFIG_FILENAME, resolveSafePath } from "../utils/paths.ts";
@@ -37,7 +40,7 @@ export const runInit = async (options: InitOptions) => {
     enableClaude: options.claude,
   });
 
-  const skillsDir = resolveSafePath(rootDir, config.skills.source);
+  const skillsDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
 
   const [, gitignoreResult, docChanges] = await Promise.all([
     mkdir(skillsDir, { recursive: true }),
@@ -62,7 +65,7 @@ export const runInit = async (options: InitOptions) => {
     }
   }
 
-  console.log(`  - ${config.skills.source}/`);
+  console.log(`  - ${DEFAULT_SKILLS_SOURCE_DIR}/`);
 };
 
 export const registerInitCommand = (program: Command) => {

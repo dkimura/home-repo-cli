@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   readlink,
@@ -10,13 +11,13 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { homeRepoConfigSchema } from "./config.ts";
+import { parseConfig } from "./config.ts";
 import { applyDocsChanges, planDocsChanges } from "./docs.ts";
 import { renderGitignoreBlock, updateGitignoreContent } from "./gitignore.ts";
 
 describe("gitignore management", () => {
   test("appends managed block and updates idempotently without touching custom lines", () => {
-    const config = homeRepoConfigSchema.parse({});
+    const config = parseConfig({});
     const block = renderGitignoreBlock(config);
     expect(block).toContain("repos/");
     expect(block).toContain(".claude/skills/");
@@ -25,9 +26,9 @@ describe("gitignore management", () => {
     const first = updateGitignoreContent(initial, block);
     expect(first).toContain("node_modules/\n.env\n\n# home-repo:start");
 
-    const updatedConfig = homeRepoConfigSchema.parse({
-      settings: { reposDir: "workspace" },
-      skills: { gitignoreTargets: false },
+    const updatedConfig = parseConfig({
+      reposDir: "workspace",
+      skills: { targets: [".agents/skills"] },
     });
 
     const second = updateGitignoreContent(
@@ -37,6 +38,7 @@ describe("gitignore management", () => {
 
     expect(second).toContain("node_modules/\n.env\n");
     expect(second).toContain("workspace/");
+    expect(second).toContain(".agents/skills/");
     expect(second).not.toContain(".claude/skills/");
   });
 });
@@ -52,15 +54,13 @@ describe("docs generation & progressive disclosure", () => {
         "utf-8"
       );
 
-      const config = homeRepoConfigSchema.parse({
-        repos: [
-          {
-            description: "Next.js app",
-            hint: "Read its AGENTS.md first.",
-            name: "storefront",
+      const config = parseConfig({
+        repos: {
+          storefront: {
+            description: "Next.js app. Read its AGENTS.md first.",
             url: "git@github.com:acme/storefront.git",
           },
-        ],
+        },
       });
 
       const changes = await planDocsChanges(tmpDir, config);
@@ -69,9 +69,8 @@ describe("docs generation & progressive disclosure", () => {
       const agents = await readFile(path.join(tmpDir, "AGENTS.md"), "utf-8");
       expect(agents).toContain("Always run tests before committing.");
       expect(agents).toContain(
-        "- **storefront** (Next.js app): `repos/storefront`."
+        "- **storefront** (Next.js app. Read its AGENTS.md first.): `repos/storefront`."
       );
-      expect(agents).toContain("Read its AGENTS.md first.");
 
       const claude = await readFile(path.join(tmpDir, "CLAUDE.md"), "utf-8");
       expect(claude.trim()).toBe("@AGENTS.md");
@@ -87,27 +86,27 @@ describe("docs generation & progressive disclosure", () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-pd-"));
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        areas: {
-          billing: { description: "Invoices and payments" },
-        },
-        repos: [
-          { area: "billing", name: "inv", url: "https://example.com/inv.git" },
-          { area: "billing", name: "pay", url: "https://example.com/pay.git" },
+      const billingEntries: [string, { area: string; url: string }][] =
+        Array.from({ length: 20 }, (_, idx) => [
+          `billing-${idx + 1}`,
           {
-            area: "storefront",
-            name: "web",
-            url: "https://example.com/web.git",
+            area: "billing",
+            url: `https://example.com/billing-${idx + 1}.git`,
           },
-        ],
-        settings: { progressiveDisclosureThreshold: 2 },
-      });
+        ]);
+
+      const repoEntries: [string, { area: string; url: string }][] = [
+        ["web", { area: "storefront", url: "https://example.com/web.git" }],
+        ...billingEntries,
+      ];
+
+      const config = parseConfig({ repos: Object.fromEntries(repoEntries) });
 
       await applyDocsChanges(await planDocsChanges(tmpDir, config));
 
       const agents = await readFile(path.join(tmpDir, "AGENTS.md"), "utf-8");
       expect(agents).toContain(
-        "- **billing** (Invoices and payments): see [docs/areas/billing.md](docs/areas/billing.md) (2 repos)"
+        "- **billing**: see [docs/areas/billing.md](docs/areas/billing.md) (20 repos)"
       );
       expect(agents).toContain(
         "- **storefront**: see [docs/areas/storefront.md](docs/areas/storefront.md) (1 repo)"
@@ -119,17 +118,16 @@ describe("docs generation & progressive disclosure", () => {
       );
 
       expect(billingDoc).toContain("<!-- home-repo:generated -->");
-      expect(billingDoc).toContain("- **inv**: `repos/inv`");
-      expect(billingDoc).toContain("- **pay**: `repos/pay`");
+      expect(billingDoc).toContain("- **billing-1**: `repos/billing-1`");
+      expect(billingDoc).toContain("- **billing-20**: `repos/billing-20`");
 
       const manualPath = path.join(tmpDir, "docs/areas/README.md");
       await writeFile(manualPath, "# Manual Notes\n", "utf-8");
 
-      const smallConfig = homeRepoConfigSchema.parse({
-        repos: [
-          { area: "billing", name: "inv", url: "https://example.com/inv.git" },
-        ],
-        settings: { progressiveDisclosureThreshold: 2 },
+      const smallConfig = parseConfig({
+        repos: {
+          inv: { area: "billing", url: "https://example.com/inv.git" },
+        },
       });
 
       const shrinkPlan = await planDocsChanges(tmpDir, smallConfig);
@@ -142,17 +140,14 @@ describe("docs generation & progressive disclosure", () => {
     }
   });
 
-  test("creates CLAUDE.md as a symlink when claude.mode is symlink", async () => {
+  test("creates CLAUDE.md as a symlink when claude is symlink", async () => {
     const tmpDir = await mkdtemp(
       path.join(os.tmpdir(), "home-repo-claude-sym-")
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        agentFiles: {
-          claude: { enabled: true, mode: "symlink" },
-          primary: "AGENTS.md",
-        },
+      const config = parseConfig({
+        claude: "symlink",
       });
 
       const firstPlan = await planDocsChanges(tmpDir, config);
@@ -165,6 +160,46 @@ describe("docs generation & progressive disclosure", () => {
 
       const secondPlan = await planDocsChanges(tmpDir, config);
       expect(secondPlan.every((c) => c.action === "unchanged")).toBe(true);
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("refuses to overwrite a non-generated hand-written area doc", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-manual-area-")
+    );
+
+    try {
+      const manualPath = path.join(tmpDir, "docs/areas/billing.md");
+      await mkdir(path.dirname(manualPath), { recursive: true });
+      await writeFile(
+        manualPath,
+        "# Billing Architecture\n\nHand-written notes.\n",
+        "utf-8"
+      );
+
+      const repos = Object.fromEntries(
+        Array.from({ length: 21 }, (_, idx) => [
+          `svc-${idx + 1}`,
+          { area: "billing", url: `https://example.com/svc-${idx + 1}.git` },
+        ])
+      );
+
+      const config = parseConfig({ repos });
+
+      let caught: string | null = null;
+
+      try {
+        await planDocsChanges(tmpDir, config);
+      } catch (error) {
+        caught = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(caught).toContain("Refusing to overwrite non-generated area doc");
+      expect(await readFile(manualPath, "utf-8")).toBe(
+        "# Billing Architecture\n\nHand-written notes.\n"
+      );
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }

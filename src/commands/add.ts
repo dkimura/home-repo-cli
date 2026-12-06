@@ -3,18 +3,19 @@ import type { Command } from "commander";
 import type { RepoEntry } from "../core/config.ts";
 import {
   appendRepoToConfigFile,
-  formatZodIssues,
   getRepoRelativePath,
-  homeRepoConfigSchema,
   loadConfig,
+  validateCandidateRepoAddition,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
-import { cloneRepo, isGitRepo } from "../core/git.ts";
+import { cloneRepo, getOriginUrl, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import {
+  areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
   inferRepoNameFromUrl,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 
@@ -22,7 +23,6 @@ export interface AddOptions {
   name?: string;
   desc?: string;
   area?: string;
-  hint?: string;
   branch?: string;
   path?: string;
   sync: boolean;
@@ -51,10 +51,6 @@ const buildRepoEntry = (name: string, url: string, options: AddOptions) => {
     entry.branch = options.branch;
   }
 
-  if (options.hint !== undefined && options.hint !== "") {
-    entry.hint = options.hint;
-  }
-
   return entry;
 };
 
@@ -77,25 +73,24 @@ export const runAdd = async (url: string, options: AddOptions) => {
   }
 
   const entry = buildRepoEntry(name, url, options);
-
-  const candidateResult = homeRepoConfigSchema.safeParse({
-    ...config,
-    repos: [...config.repos, entry],
-  });
-
-  if (!candidateResult.success) {
-    throw new Error(
-      `Invalid repository options:\n${formatZodIssues(candidateResult.error.issues)}`
-    );
-  }
-
-  const candidateConfig = candidateResult.data;
+  const candidateConfig = validateCandidateRepoAddition(config, entry);
 
   const relPath = getRepoRelativePath(candidateConfig, entry);
   const targetDir = resolveSafePath(rootDir, relPath);
 
   if (options.sync) {
     if (await isGitRepo(targetDir)) {
+      const existingOrigin = await getOriginUrl(targetDir);
+
+      if (
+        existingOrigin === null ||
+        !areGitUrlsEquivalent(existingOrigin, entry.url)
+      ) {
+        throw new Error(
+          `Existing repository at ${relPath} has origin "${existingOrigin === null ? "none" : redactGitUrl(existingOrigin)}" which does not match "${redactGitUrl(entry.url)}".`
+        );
+      }
+
       console.log(`  - already cloned at ${relPath}`);
     } else {
       console.log(`  - cloning into ${relPath}...`);
@@ -134,7 +129,6 @@ export const registerAddCommand = (program: Command) => {
       "-a, --area <area>",
       "Area name for progressive disclosure grouping"
     )
-    .option("--hint <hint>", "Navigation hint for agents")
     .option("-b, --branch <branch>", "Branch to checkout when cloning")
     .option("-p, --path <relativePath>", "Relative path under reposDir")
     .option(

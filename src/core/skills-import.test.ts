@@ -14,7 +14,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { homeRepoConfigSchema } from "./config.ts";
+import { parseConfig } from "./config.ts";
 import { importSkillsFromRepos } from "./skills-import.ts";
 import { MANAGED_COPY_MARKER } from "./skills.ts";
 
@@ -55,12 +55,12 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [
-          { name: "repo-a", url: "https://example.com/repo-a.git" },
-          { name: "repo-b", url: "https://example.com/repo-b.git" },
-          { name: "uncloned", url: "https://example.com/uncloned.git" },
-        ],
+      const config = parseConfig({
+        repos: {
+          "repo-a": "https://example.com/repo-a.git",
+          "repo-b": "https://example.com/repo-b.git",
+          uncloned: "https://example.com/uncloned.git",
+        },
         skills: {
           targets: [".claude/skills", ".codex/skills"],
         },
@@ -148,8 +148,8 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "web", url: "https://example.com/web.git" }],
+      const config = parseConfig({
+        repos: { web: "https://example.com/web.git" },
       });
 
       const webDir = path.join(tmpDir, "repos/web");
@@ -179,8 +179,8 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "api", url: "https://example.com/api.git" }],
+      const config = parseConfig({
+        repos: { api: "https://example.com/api.git" },
       });
 
       await writeSkillFiles(tmpDir, "skills/same-skill", {
@@ -243,11 +243,11 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [
-          { name: "alpha", url: "https://example.com/alpha.git" },
-          { name: "beta", url: "https://example.com/beta.git" },
-        ],
+      const config = parseConfig({
+        repos: {
+          alpha: "https://example.com/alpha.git",
+          beta: "https://example.com/beta.git",
+        },
       });
 
       const alphaDir = path.join(tmpDir, "repos/alpha");
@@ -336,8 +336,8 @@ describe("skills import core", () => {
         "utf-8"
       );
 
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "app", url: "https://example.com/app.git" }],
+      const config = parseConfig({
+        repos: { app: "https://example.com/app.git" },
       });
 
       const appDir = path.join(homeDir, "repos/app");
@@ -408,8 +408,8 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "known", url: "https://example.com/known.git" }],
+      const config = parseConfig({
+        repos: { known: "https://example.com/known.git" },
       });
 
       let errorMessage: string | null = null;
@@ -432,8 +432,8 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "web", url: "https://example.com/web.git" }],
+      const config = parseConfig({
+        repos: { web: "https://example.com/web.git" },
       });
 
       const webDir = path.join(tmpDir, "repos/web");
@@ -491,8 +491,8 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "app", url: "https://example.com/app.git" }],
+      const config = parseConfig({
+        repos: { app: "https://example.com/app.git" },
       });
 
       const appDir = path.join(tmpDir, "repos/app");
@@ -539,8 +539,8 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "api", url: "https://example.com/api.git" }],
+      const config = parseConfig({
+        repos: { api: "https://example.com/api.git" },
       });
 
       await writeFile(path.join(tmpDir, "LICENSE"), "MIT\n", "utf-8");
@@ -575,11 +575,11 @@ describe("skills import core", () => {
     );
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [
-          { name: "alpha", url: "https://example.com/alpha.git" },
-          { name: "beta", url: "https://example.com/beta.git" },
-        ],
+      const config = parseConfig({
+        repos: {
+          alpha: "https://example.com/alpha.git",
+          beta: "https://example.com/beta.git",
+        },
       });
 
       await writeSkillFiles(tmpDir, "skills/home-case", {
@@ -639,8 +639,8 @@ describe("skills import core", () => {
       await mkdir(outsideDir, { recursive: true });
       await writeFile(path.join(outsideDir, "secret.txt"), "secret\n", "utf-8");
 
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "app", url: "https://example.com/app.git" }],
+      const config = parseConfig({
+        repos: { app: "https://example.com/app.git" },
       });
 
       const appDir = path.join(homeDir, "repos/app");
@@ -733,8 +733,8 @@ describe("skills import core", () => {
       await mkdir(outsideDir, { recursive: true });
       await symlink(outsideDir, path.join(homeDir, "skills"));
 
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "app", url: "https://example.com/app.git" }],
+      const config = parseConfig({
+        repos: { app: "https://example.com/app.git" },
       });
 
       await writeSkillFiles(path.join(homeDir, "repos/app"), "skills/one", {
@@ -765,8 +765,8 @@ describe("skills import core", () => {
     const homeSkillsDir = path.join(homeDir, "skills");
 
     try {
-      const config = homeRepoConfigSchema.parse({
-        repos: [{ name: "app", url: "https://example.com/app.git" }],
+      const config = parseConfig({
+        repos: { app: "https://example.com/app.git" },
       });
 
       const appDir = path.join(homeDir, "repos/app");

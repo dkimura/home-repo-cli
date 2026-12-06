@@ -21,12 +21,10 @@ const countMarkerOccurrences = (text: string, marker: string) =>
   text.split(marker).length - 1;
 
 export const renderGitignoreBlock = (config: HomeRepoConfig) => {
-  const patterns = [normalizeDirPattern(config.settings.reposDir)];
+  const patterns = [normalizeDirPattern(config.reposDir)];
 
-  if (config.skills.gitignoreTargets) {
-    for (const target of config.skills.targets) {
-      patterns.push(normalizeDirPattern(target));
-    }
+  for (const target of config.skills.targets) {
+    patterns.push(normalizeDirPattern(target));
   }
 
   const entries = new Set<string>(patterns);

@@ -5,11 +5,13 @@ import {
   assertKnownAreas,
   getRepoRelativePath,
   loadConfig,
+  resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import {
   cloneRepo,
   fetchRepo,
+  getOriginUrl,
   isGitRepo,
   pullFastForward,
 } from "../core/git.ts";
@@ -18,8 +20,10 @@ import type { SkillSyncAction } from "../core/skills.ts";
 import { syncSkills } from "../core/skills.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
 import {
+  areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 
@@ -35,10 +39,13 @@ export interface SyncOptions {
   cwd?: string;
 }
 
+const UP_TO_DATE_ACTION = "up-to-date" as const;
+
 export const REPO_SYNC_ACTIONS = [
   "cloned",
   "fetched",
   "pulled",
+  UP_TO_DATE_ACTION,
   "skipped",
   "failed",
   "would-clone",
@@ -73,6 +80,76 @@ const getDryRunDetail = (exists: boolean, pull: boolean, url: string) => {
 const formatDetailSuffix = (detail?: string) =>
   detail !== undefined && detail !== "" ? ` (${detail})` : "";
 
+const mapPullResultToOutcome = (
+  name: string,
+  relPath: string,
+  pullRes: Awaited<ReturnType<typeof pullFastForward>>
+) => {
+  if (pullRes.status === "pulled") {
+    return { name, relPath, action: "pulled" } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === UP_TO_DATE_ACTION) {
+    return {
+      name,
+      relPath,
+      action: UP_TO_DATE_ACTION,
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-dirty") {
+    return {
+      name,
+      relPath,
+      action: "skipped",
+      detail: "fetched; skipped pull (working tree is dirty)",
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-no-upstream") {
+    return {
+      name,
+      relPath,
+      action: "fetched",
+      detail: "no upstream configured",
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-upstream-gone") {
+    return {
+      name,
+      relPath,
+      action: "skipped",
+      detail: "fetched; skipped pull (upstream branch is gone)",
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-non-origin-upstream") {
+    return {
+      name,
+      relPath,
+      action: "skipped",
+      detail: `fetched; skipped pull (upstream "${pullRes.upstream}" is not on origin)`,
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "failed") {
+    return {
+      name,
+      relPath,
+      action: "failed",
+      detail: pullRes.message,
+    } satisfies RepoSyncOutcome;
+  }
+
+  return {
+    name,
+    relPath,
+    action: "skipped",
+    detail: "fetched; skipped pull (not fast-forwardable)",
+  } satisfies RepoSyncOutcome;
+};
+
 const syncSingleRepo = async (
   rootDir: string,
   config: HomeRepoConfig,
@@ -104,43 +181,23 @@ const syncSingleRepo = async (
       } satisfies RepoSyncOutcome;
     }
 
+    const originUrl = await getOriginUrl(targetDir);
+
+    if (originUrl === null || !areGitUrlsEquivalent(originUrl, repo.url)) {
+      return {
+        relPath,
+        action: "failed",
+        detail: `origin mismatch (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`,
+        name: repo.name,
+      } satisfies RepoSyncOutcome;
+    }
+
     await fetchRepo(targetDir);
 
     if (pull) {
       const pullRes = await pullFastForward(targetDir);
 
-      if (pullRes.status === "pulled") {
-        return {
-          relPath,
-          action: "pulled",
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      if (pullRes.status === "skipped-dirty") {
-        return {
-          relPath,
-          action: "skipped",
-          detail: "fetched; skipped pull (working tree is dirty)",
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      if (pullRes.status === "skipped-no-upstream") {
-        return {
-          relPath,
-          action: "fetched",
-          detail: "no upstream configured",
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      return {
-        relPath,
-        action: "skipped",
-        detail: "fetched; skipped pull (not fast-forwardable)",
-        name: repo.name,
-      } satisfies RepoSyncOutcome;
+      return mapPullResultToOutcome(repo.name, relPath, pullRes);
     }
 
     return {
@@ -297,7 +354,7 @@ export const runSync = async (options: SyncOptions) => {
         prefix,
         pull,
         quiet,
-        concurrency: options.concurrency ?? config.settings.concurrency,
+        concurrency: options.concurrency ?? resolveDefaultConcurrency(),
       })
     : [];
 

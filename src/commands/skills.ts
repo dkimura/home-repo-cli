@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 
-import { loadConfig } from "../core/config.ts";
+import { DEFAULT_SKILLS_SOURCE_DIR, loadConfig } from "../core/config.ts";
 import type { ImportSkillsReport } from "../core/skills-import.ts";
 import { importSkillsFromRepos } from "../core/skills-import.ts";
 import {
@@ -54,7 +54,7 @@ export const runSkillsList = async (options: SkillsListOptions) => {
   }
 
   if (items.length === 0) {
-    console.log(`No skills found in ${config.skills.source}/.`);
+    console.log(`No skills found in ${DEFAULT_SKILLS_SOURCE_DIR}/.`);
 
     return;
   }

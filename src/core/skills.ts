@@ -1,12 +1,15 @@
+import { createHash, randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
   access,
+  constants,
   cp,
   lstat,
   mkdir,
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -14,13 +17,16 @@ import {
 import path from "node:path";
 
 import YAML from "yaml";
-import { z } from "zod";
+import { z } from "zod/v4";
 
 import { resolveSafePath, toPosixPath } from "../utils/paths.ts";
 import type { HomeRepoConfig } from "./config.ts";
+import { DEFAULT_SKILLS_SOURCE_DIR } from "./config.ts";
 
 export const SKILL_FILENAME = "SKILL.md";
 export const MANAGED_COPY_MARKER = ".home-repo-managed";
+const MANAGED_MARKER_HEADER = "managed-by-home-repo";
+const DIGEST_PREFIX = "digest:";
 
 const frontmatterSchema = z.object({
   description: z.string().min(1).optional(),
@@ -42,6 +48,7 @@ export const SKILL_SYNC_ACTIONS = [
   "unchanged",
   "pruned",
   "skipped-conflict",
+  "skipped-invalid",
   "would-link",
   "would-copy",
   "would-prune",
@@ -158,20 +165,24 @@ export const validateFrontmatter = (content: string) => {
   };
 };
 
-export const discoverSkills = async (
-  rootDir: string,
-  config: HomeRepoConfig
-) => {
-  const sourceDir = resolveSafePath(rootDir, config.skills.source);
+export const discoverSkills = async (rootDir: string) => {
+  const sourceDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
 
   let entries: Dirent[];
 
   try {
     entries = await readdir(sourceDir, { withFileTypes: true });
-  } catch {
-    const empty: DiscoveredSkill[] = [];
+  } catch (error) {
+    const errCode =
+      error instanceof Error && "code" in error ? error.code : undefined;
 
-    return empty;
+    if (errCode === "ENOENT") {
+      const empty: DiscoveredSkill[] = [];
+
+      return empty;
+    }
+
+    throw error;
   }
 
   const dirs = entries
@@ -217,9 +228,9 @@ export interface SkillValidationIssue {
 
 export const validateSkills = async (
   rootDir: string,
-  config: HomeRepoConfig
+  _config?: HomeRepoConfig
 ) => {
-  const skills = await discoverSkills(rootDir, config);
+  const skills = await discoverSkills(rootDir);
   const issues: SkillValidationIssue[] = [];
   const seenNames = new Map<string, string>();
 
@@ -266,25 +277,172 @@ const isManagedSymlink = async (entryPath: string, sourceDir: string) => {
   }
 };
 
-const isManagedCopyDir = async (entryPath: string) => {
+interface SkillTreeNode {
+  rel: string;
+  kind: "dir" | "file" | "symlink";
+  content?: Buffer;
+  executable?: boolean;
+  linkTarget?: string;
+  children?: SkillTreeNode[];
+}
+
+const isExecutableFile = async (filePath: string) => {
+  try {
+    await access(filePath, constants.X_OK);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const collectSkillTree = async (
+  rootDir: string,
+  currentDir: string
+): Promise<SkillTreeNode[]> => {
+  const rawEntries = await readdir(currentDir, { withFileTypes: true });
+  const entries = rawEntries.toSorted((a, b) => a.name.localeCompare(b.name));
+
+  const nodes = await Promise.all(
+    entries.map(async (entry) => {
+      const fullPath = path.join(currentDir, entry.name);
+      const rel = toPosixPath(path.relative(rootDir, fullPath));
+
+      if (rel === MANAGED_COPY_MARKER) {
+        return null;
+      }
+
+      const stat = await lstat(fullPath);
+
+      if (stat.isSymbolicLink()) {
+        const node: SkillTreeNode = {
+          rel,
+          kind: "symlink",
+          linkTarget: await readlink(fullPath),
+        };
+
+        return node;
+      }
+
+      if (stat.isDirectory()) {
+        const node: SkillTreeNode = {
+          rel,
+          children: await collectSkillTree(rootDir, fullPath),
+          kind: "dir",
+        };
+
+        return node;
+      }
+
+      if (stat.isFile()) {
+        const [content, executable] = await Promise.all([
+          readFile(fullPath),
+          isExecutableFile(fullPath),
+        ]);
+
+        const node: SkillTreeNode = {
+          content,
+          executable,
+          rel,
+          kind: "file",
+        };
+
+        return node;
+      }
+
+      return null;
+    })
+  );
+
+  const result: SkillTreeNode[] = [];
+
+  for (const node of nodes) {
+    if (node !== null) {
+      result.push(node);
+    }
+  }
+
+  return result;
+};
+
+const feedSkillTreeHash = (
+  hash: ReturnType<typeof createHash>,
+  nodes: readonly SkillTreeNode[]
+) => {
+  for (const node of nodes) {
+    if (node.kind === "dir") {
+      hash.update(`dir:${node.rel}\n`);
+      feedSkillTreeHash(hash, node.children ?? []);
+    } else if (node.kind === "symlink") {
+      hash.update(`symlink:${node.rel}:${node.linkTarget ?? ""}\n`);
+    } else {
+      const content = node.content ?? Buffer.alloc(0);
+      const execFlag = node.executable === true ? "x" : "-";
+      hash.update(`file:${node.rel}:${execFlag}:${content.length}\n`);
+      hash.update(content);
+      hash.update("\n");
+    }
+  }
+};
+
+const computeSkillDirDigest = async (dirPath: string) => {
+  const tree = await collectSkillTree(dirPath, dirPath);
+  const hash = createHash("sha256");
+  feedSkillTreeHash(hash, tree);
+
+  return hash.digest("hex");
+};
+
+const formatManagedCopyMarker = (digest: string) =>
+  `${MANAGED_MARKER_HEADER}\n${DIGEST_PREFIX}${digest}\n`;
+
+const readManagedCopyMarker = async (entryPath: string) => {
   try {
     const stat = await lstat(entryPath);
 
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      return false;
+      return { managed: false };
     }
 
-    return await existsPath(path.join(entryPath, MANAGED_COPY_MARKER));
+    const raw = await readFile(
+      path.join(entryPath, MANAGED_COPY_MARKER),
+      "utf-8"
+    );
+
+    const lines = raw
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    if (lines[0] !== MANAGED_MARKER_HEADER) {
+      return { managed: false };
+    }
+
+    const digestLine = lines.find((line) => line.startsWith(DIGEST_PREFIX));
+
+    const digest =
+      digestLine === undefined
+        ? undefined
+        : digestLine.slice(DIGEST_PREFIX.length);
+
+    return { digest, managed: true };
   } catch {
-    return false;
+    return { managed: false };
   }
+};
+
+const isManagedCopyDir = async (entryPath: string) => {
+  const marker = await readManagedCopyMarker(entryPath);
+
+  return marker.managed;
 };
 
 const inspectSingleTarget = async (
   skill: DiscoveredSkill,
   targetDir: string,
   sourceDir: string,
-  mode: "symlink" | "copy"
+  mode: "symlink" | "copy",
+  sourceDigest?: string
 ) => {
   const destPath = path.join(targetDir, skill.dirName);
 
@@ -307,11 +465,24 @@ const inspectSingleTarget = async (
       ) satisfies SkillTargetState;
     }
 
-    if (await isManagedCopyDir(destPath)) {
-      return "synced" satisfies SkillTargetState;
+    const marker = await readManagedCopyMarker(destPath);
+
+    if (!marker.managed) {
+      return "conflict" satisfies SkillTargetState;
     }
 
-    return "conflict" satisfies SkillTargetState;
+    const expectedDigest =
+      sourceDigest ?? (await computeSkillDirDigest(skill.dirPath));
+
+    if (marker.digest !== expectedDigest) {
+      return "outdated" satisfies SkillTargetState;
+    }
+
+    const actualDigest = await computeSkillDirDigest(destPath);
+
+    return (
+      actualDigest === expectedDigest ? "synced" : "outdated"
+    ) satisfies SkillTargetState;
   } catch {
     return "missing" satisfies SkillTargetState;
   }
@@ -321,11 +492,23 @@ export const listSkillsWithStatus = async (
   rootDir: string,
   config: HomeRepoConfig
 ) => {
-  const skills = await discoverSkills(rootDir, config);
-  const sourceDir = resolveSafePath(rootDir, config.skills.source);
+  const { issues, skills } = await validateSkills(rootDir, config);
+  const sourceDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
+  const issuesByDir = new Map<string, string[]>();
+
+  for (const issue of issues) {
+    const list = issuesByDir.get(issue.skill) ?? [];
+    list.push(issue.message);
+    issuesByDir.set(issue.skill, list);
+  }
 
   return await Promise.all(
     skills.map(async (skill) => {
+      const sourceDigest =
+        config.skills.mode === "copy"
+          ? await computeSkillDirDigest(skill.dirPath)
+          : undefined;
+
       const targets = await Promise.all(
         config.skills.targets.map(async (targetRel) => {
           const targetDir = resolveSafePath(rootDir, targetRel);
@@ -334,7 +517,8 @@ export const listSkillsWithStatus = async (
             skill,
             targetDir,
             sourceDir,
-            config.skills.mode
+            config.skills.mode,
+            sourceDigest
           );
 
           return {
@@ -344,13 +528,15 @@ export const listSkillsWithStatus = async (
         })
       );
 
+      const skillIssues = issuesByDir.get(skill.dirName) ?? skill.errors;
+
       return {
         targets,
         description: skill.description ?? "",
         dirName: skill.dirName,
-        errors: skill.errors,
+        errors: skillIssues,
         name: skill.name ?? skill.dirName,
-        valid: skill.hasSkillMd && skill.errors.length === 0,
+        valid: skill.hasSkillMd && skillIssues.length === 0,
       } satisfies SkillListItem;
     })
   );
@@ -361,16 +547,54 @@ export interface SyncSkillsOptions {
   prune?: boolean;
 }
 
+const replaceDirectoryViaBackup = async (
+  stagingPath: string,
+  destPath: string,
+  targetDir: string
+) => {
+  const hasExisting = await existsPath(destPath);
+
+  if (!hasExisting) {
+    await rename(stagingPath, destPath);
+
+    return;
+  }
+
+  const backupPath = path.join(
+    targetDir,
+    `.home-repo-skill-bak-${randomBytes(6).toString("hex")}`
+  );
+
+  await rename(destPath, backupPath);
+
+  try {
+    await rename(stagingPath, destPath);
+  } catch (error) {
+    await rename(backupPath, destPath);
+    throw error;
+  }
+
+  await rm(backupPath, { force: true, recursive: true });
+};
+
 const syncSkillToTarget = async (
   skill: DiscoveredSkill,
   targetRel: string,
   targetDir: string,
   sourceDir: string,
   mode: "symlink" | "copy",
-  dryRun: boolean
+  dryRun: boolean,
+  sourceDigest?: string
 ) => {
   const destPath = path.join(targetDir, skill.dirName);
-  const state = await inspectSingleTarget(skill, targetDir, sourceDir, mode);
+
+  const state = await inspectSingleTarget(
+    skill,
+    targetDir,
+    sourceDir,
+    mode,
+    sourceDigest
+  );
 
   if (state === "conflict") {
     return {
@@ -381,15 +605,15 @@ const syncSkillToTarget = async (
     } satisfies SkillSyncAction;
   }
 
-  if (mode === "symlink") {
-    if (state === "synced") {
-      return {
-        action: "unchanged",
-        skill: skill.dirName,
-        target: targetRel,
-      } satisfies SkillSyncAction;
-    }
+  if (state === "synced") {
+    return {
+      action: "unchanged",
+      skill: skill.dirName,
+      target: targetRel,
+    } satisfies SkillSyncAction;
+  }
 
+  if (mode === "symlink") {
     if (dryRun) {
       return {
         action: "would-link",
@@ -423,14 +647,31 @@ const syncSkillToTarget = async (
   }
 
   await mkdir(targetDir, { recursive: true });
-  await rm(destPath, { force: true, recursive: true });
-  await cp(skill.dirPath, destPath, { recursive: true });
 
-  await writeFile(
-    path.join(destPath, MANAGED_COPY_MARKER),
-    "managed-by-home-repo\n",
-    "utf-8"
+  const digest = sourceDigest ?? (await computeSkillDirDigest(skill.dirPath));
+
+  const stagingPath = path.join(
+    targetDir,
+    `.home-repo-skill-tmp-${randomBytes(6).toString("hex")}`
   );
+
+  try {
+    await cp(skill.dirPath, stagingPath, {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+
+    await writeFile(
+      path.join(stagingPath, MANAGED_COPY_MARKER),
+      formatManagedCopyMarker(digest),
+      "utf-8"
+    );
+
+    await replaceDirectoryViaBackup(stagingPath, destPath, targetDir);
+  } catch (error) {
+    await rm(stagingPath, { force: true, recursive: true });
+    throw error;
+  }
 
   return {
     action: "copied",
@@ -456,7 +697,11 @@ const pruneStaleEntries = async (
     return empty;
   }
 
-  const candidates = entries.filter((entry) => !validSkillDirs.has(entry.name));
+  const candidates = entries.filter(
+    (entry) =>
+      !validSkillDirs.has(entry.name) &&
+      !entry.name.startsWith(".home-repo-skill-")
+  );
 
   const results = await Promise.all(
     candidates.map(async (entry) => {
@@ -508,10 +753,42 @@ export const syncSkills = async (
 ) => {
   const dryRun = Boolean(options.dryRun);
   const prune = Boolean(options.prune);
-  const sourceDir = resolveSafePath(rootDir, config.skills.source);
-  const discovered = await discoverSkills(rootDir, config);
-  const syncableSkills = discovered.filter((skill) => skill.hasSkillMd);
-  const validSkillDirs = new Set(syncableSkills.map((s) => s.dirName));
+  const sourceDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
+  const { issues, skills: discovered } = await validateSkills(rootDir, config);
+  const presentSkillDirs = new Set(discovered.map((s) => s.dirName));
+  const issuesByDir = new Map<string, string[]>();
+
+  for (const issue of issues) {
+    const list = issuesByDir.get(issue.skill) ?? [];
+    list.push(issue.message);
+    issuesByDir.set(issue.skill, list);
+  }
+
+  const validDigests = new Map<string, string>();
+
+  if (config.skills.mode === "copy") {
+    const digestTasks: Promise<{ digest: string; dirName: string }>[] = [];
+
+    for (const skill of discovered) {
+      if (
+        skill.hasSkillMd &&
+        (issuesByDir.get(skill.dirName) ?? []).length === 0
+      ) {
+        digestTasks.push(
+          computeSkillDirDigest(skill.dirPath).then((digest) => ({
+            digest,
+            dirName: skill.dirName,
+          }))
+        );
+      }
+    }
+
+    const entries = await Promise.all(digestTasks);
+
+    for (const entry of entries) {
+      validDigests.set(entry.dirName, entry.digest);
+    }
+  }
 
   const perTargetResults = await Promise.all(
     config.skills.targets.map(async (targetRelRaw) => {
@@ -519,17 +796,28 @@ export const syncSkills = async (
       const targetDir = resolveSafePath(rootDir, targetRel);
 
       const syncResults = await Promise.all(
-        syncableSkills.map(
-          async (skill) =>
-            await syncSkillToTarget(
-              skill,
-              targetRel,
-              targetDir,
-              sourceDir,
-              config.skills.mode,
-              dryRun
-            )
-        )
+        discovered.map(async (skill) => {
+          const dirIssues = issuesByDir.get(skill.dirName) ?? [];
+
+          if (!skill.hasSkillMd || dirIssues.length > 0) {
+            return {
+              action: "skipped-invalid",
+              detail: dirIssues.join("; ") || `Missing ${SKILL_FILENAME}`,
+              skill: skill.dirName,
+              target: targetRel,
+            } satisfies SkillSyncAction;
+          }
+
+          return await syncSkillToTarget(
+            skill,
+            targetRel,
+            targetDir,
+            sourceDir,
+            config.skills.mode,
+            dryRun,
+            validDigests.get(skill.dirName)
+          );
+        })
       );
 
       const pruned = prune
@@ -537,7 +825,7 @@ export const syncSkills = async (
             targetRel,
             targetDir,
             sourceDir,
-            validSkillDirs,
+            presentSkillDirs,
             dryRun
           )
         : [];
