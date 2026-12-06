@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, constants, mkdir } from "node:fs/promises";
+import { access, constants, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 
-import { stripTrailingChar } from "../utils/paths.ts";
+import { z } from "zod/v4";
+
+import { redactGitUrl, stripTrailingChar } from "../utils/paths.ts";
 
 export interface GitCommandResult {
   stdout: string;
@@ -43,6 +45,54 @@ const DEFAULT_GIT_SEARCH_DIRS = [
   "/bin",
 ];
 
+const INHERITED_GIT_REPO_ENV_KEYS = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_CONFIG",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_PREFIX",
+  "GIT_QUARANTINE_PATH",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_SHALLOW_FILE",
+  "GIT_SUPER_PREFIX",
+  "GIT_WORK_TREE",
+] as const;
+
+const EMBEDDED_CREDENTIAL_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`]+/giu;
+
+const sanitizeGitArgsForError = (args: readonly string[]) =>
+  args.map((arg) => (arg.includes("://") ? redactGitUrl(arg) : arg)).join(" ");
+
+const sanitizeGitStderr = (stderr: string) =>
+  stderr
+    .trimEnd()
+    .replaceAll(EMBEDDED_CREDENTIAL_URL_RE, (match) => redactGitUrl(match));
+
+const buildGitChildEnv = (cwd?: string) => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    LC_ALL: "C",
+  };
+
+  for (const key of INHERITED_GIT_REPO_ENV_KEYS) {
+    Reflect.deleteProperty(env, key);
+  }
+
+  if (cwd !== undefined && cwd !== "") {
+    env.GIT_CEILING_DIRECTORIES = path.dirname(path.resolve(cwd));
+  }
+
+  return env;
+};
+
 let cachedGitPath: string | null = null;
 
 const resolveGitExecutable = async () => {
@@ -53,15 +103,17 @@ const resolveGitExecutable = async () => {
   const envPath = process.env.PATH ?? "";
   const pathDirs = envPath.split(path.delimiter).filter(Boolean);
   const searchDirs = [...new Set([...pathDirs, ...DEFAULT_GIT_SEARCH_DIRS])];
+  const binName = process.platform === "win32" ? "git.exe" : "git";
 
   const checks = await Promise.all(
     searchDirs.map(async (dir) => {
-      const candidate = path.join(dir, "git");
+      const candidate = path.resolve(dir, binName);
 
       try {
         await access(candidate, constants.X_OK);
+        const info = await stat(candidate);
 
-        return candidate;
+        return info.isFile() ? candidate : null;
       } catch {
         return null;
       }
@@ -126,14 +178,7 @@ export const runGit = async (
   const gitBin = await resolveGitExecutable();
   const timeoutMs = resolveGitTimeoutMs(options?.timeoutMs);
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: "0",
-  };
-
-  if (cwd !== undefined && cwd !== "") {
-    env.GIT_CEILING_DIRECTORIES = path.dirname(path.resolve(cwd));
-  }
+  const env = buildGitChildEnv(cwd);
 
   const child = spawn(gitBin, args, {
     cwd,
@@ -180,15 +225,24 @@ export const runGit = async (
     forceKillProcessGroupIfAlive(child);
 
     throw new Error(
-      `Command timed out after ${timeoutMs}ms: git ${args.join(" ")}`
+      `Command timed out after ${timeoutMs}ms: git ${sanitizeGitArgsForError(args)}`
     );
   }
 
-  const exitCode: unknown = exitTuple[0];
+  const [exitCode, exitSignal] = exitTuple;
 
   if (exitCode !== 0) {
+    const parsedSignal = z.string().safeParse(exitSignal);
+
+    const signalSuffix =
+      exitCode === null && parsedSignal.success
+        ? ` (signal ${parsedSignal.data})`
+        : "";
+
+    const safeStderr = sanitizeGitStderr(stderr);
+
     throw new Error(
-      `Command failed: git ${args.join(" ")}\n${stderr.trimEnd()}`
+      `Command failed${signalSuffix}: git ${sanitizeGitArgsForError(args)}\n${safeStderr}`
     );
   }
 
@@ -255,14 +309,22 @@ export interface LocalWorkCheck {
   error?: string;
 }
 
+const UNBORN_HEAD_ERROR_RE = /bad revision 'HEAD'|ambiguous argument 'HEAD'/iu;
+
 const runRevListHeadSafe = async (repoDir: string) => {
   try {
     return await runGit(
       ["rev-list", "HEAD", "--not", "--remotes", "--max-count=1"],
       repoDir
     );
-  } catch {
-    return { stderr: "", stdout: "" };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+
+    if (UNBORN_HEAD_ERROR_RE.test(message)) {
+      return { stderr: "", stdout: "" };
+    }
+
+    throw error;
   }
 };
 
@@ -452,6 +514,13 @@ const NON_FF_ERROR_RE = /not possible to fast-forward|cannot fast-forward/iu;
 
 export const pullFastForward = async (repoDir: string) => {
   const status = await getRepoStatus(repoDir);
+
+  if (!status.exists) {
+    return {
+      message: "repository does not exist",
+      status: "failed",
+    } satisfies PullResult;
+  }
 
   if (status.error !== undefined && status.error !== "") {
     return { message: status.error, status: "failed" } satisfies PullResult;

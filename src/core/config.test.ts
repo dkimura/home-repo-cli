@@ -6,12 +6,14 @@ import path from "node:path";
 import {
   areGitUrlsEquivalent,
   inferRepoNameFromUrl,
+  isInsideOrSameDir,
   isSafeRelativePath,
   normalizeGitUrl,
   redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 import {
+  appendReposToConfigFile,
   appendRepoToConfigFile,
   generateConfigJsonSchema,
   homeRepoConfigSchema,
@@ -19,6 +21,7 @@ import {
   parseConfigYaml,
   removeRepoFromConfigFile,
   renderInitialConfigYaml,
+  validateCandidateRepoAddition,
 } from "./config.ts";
 
 describe("paths utilities", () => {
@@ -35,6 +38,36 @@ describe("paths utilities", () => {
     expect(inferRepoNameFromUrl("/workspace/bare/my-service.git")).toBe(
       "my-service"
     );
+    expect(
+      inferRepoNameFromUrl("https://github.com/acme/repo.git?ref=main#readme")
+    ).toBe("repo");
+    expect(inferRepoNameFromUrl(String.raw`C:\repos\my-app.git`)).toBe(
+      "my-app"
+    );
+    expect(() => inferRepoNameFromUrl("https://github.com/")).toThrow();
+    expect(() =>
+      inferRepoNameFromUrl("https://user:secret@github.com/")
+    ).toThrow("https://github.com/");
+    expect(
+      redactGitUrl(
+        "https://user:p@ssword@host:badport/org/repo.git?token=1#frag"
+      )
+    ).toBe("https://host:badport/org/repo.git");
+    expect(
+      redactGitUrl("custom+git://user:secret@example.com/org/repo.git")
+    ).toBe("custom+git://example.com/org/repo.git");
+  });
+
+  test("resolveSafePath and isInsideOrSameDir permit filenames starting with '..'", () => {
+    const base = "/workspace/home-repo";
+
+    expect(isSafeRelativePath("..config")).toBe(true);
+    expect(resolveSafePath(base, "..config")).toBe(
+      "/workspace/home-repo/..config"
+    );
+    expect(isInsideOrSameDir("/workspace/home-repo/..config", base)).toBe(true);
+    expect(isInsideOrSameDir("/workspace/home-repo-other", base)).toBe(false);
+    expect(isInsideOrSameDir("/workspace", base)).toBe(false);
   });
 
   test("isSafeRelativePath rejects traversal and absolute paths", () => {
@@ -339,5 +372,104 @@ describe("homeRepoConfigSchema", () => {
       "reposDir",
       "skills",
     ]);
+  });
+
+  test("rejects case-colliding repo paths, case-colliding areas, and invalid skills.targets", () => {
+    expect(() =>
+      parseConfig({
+        repos: {
+          App: "https://example.com/a.git",
+          app: "https://example.com/b.git",
+        },
+      })
+    ).toThrow("Duplicate repository target path");
+
+    expect(() =>
+      parseConfig({
+        repos: {
+          a: { area: "Backend", url: "https://example.com/a.git" },
+          b: { area: "backend", url: "https://example.com/b.git" },
+        },
+      })
+    ).toThrow("Case-colliding area name");
+
+    expect(() =>
+      parseConfig({
+        repos: {
+          a: { area: "Other", url: "https://example.com/a.git" },
+          b: "https://example.com/b.git",
+        },
+      })
+    ).toThrow('implicit default area "other"');
+
+    expect(() =>
+      parseConfig({
+        skills: {
+          mode: "symlink",
+          targets: [".claude/skills", "./.claude/skills"],
+        },
+      })
+    ).toThrow("Duplicate or overlapping skills target");
+
+    expect(() =>
+      parseConfig({
+        skills: { mode: "symlink", targets: ["skills"] },
+      })
+    ).toThrow("overlaps canonical skills source");
+
+    expect(() =>
+      parseConfig({
+        reposDir: "repos",
+        skills: { mode: "symlink", targets: ["repos/skills"] },
+      })
+    ).toThrow("overlaps reposDir");
+  });
+
+  test("validateCandidateRepoAddition and appendReposToConfigFile reject duplicates and corrupt repos nodes", async () => {
+    const base = parseConfig({
+      repos: { existing: "https://example.com/existing.git" },
+    });
+
+    expect(() =>
+      validateCandidateRepoAddition(base, {
+        name: "existing",
+        url: "https://example.com/other.git",
+      })
+    ).toThrow('Repository "existing" already exists');
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-cfg-err-"));
+
+    try {
+      const configPath = path.join(tmpDir, "home-repo.yaml");
+      await writeFile(configPath, 'repos: "corrupt"\n', "utf-8");
+
+      let corruptErr = "";
+
+      try {
+        await appendReposToConfigFile(tmpDir, [
+          { name: "app", url: "https://example.com/app.git" },
+        ]);
+      } catch (error) {
+        corruptErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(corruptErr).toContain("Expected a YAML mapping");
+
+      await writeFile(configPath, "repos: {}\n", "utf-8");
+      let dupBatchErr = "";
+
+      try {
+        await appendReposToConfigFile(tmpDir, [
+          { name: "dup", url: "https://example.com/a.git" },
+          { name: "dup", url: "https://example.com/b.git" },
+        ]);
+      } catch (error) {
+        dupBatchErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(dupBatchErr).toContain('Duplicate repository "dup"');
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
   });
 });

@@ -6,23 +6,22 @@ export const mapWithConcurrency = async <T, R>(
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>
 ) => {
-  const limit = Math.max(1, Math.floor(concurrency));
+  const limit = Number.isFinite(concurrency)
+    ? Math.max(1, Math.floor(concurrency))
+    : 1;
+
   const results: R[] = Array.from({ length: items.length });
-  let nextIndex = 0;
+  const iterator = items.entries();
 
   const runNext = async () => {
-    const currentIndex = nextIndex;
+    const step = iterator.next();
 
-    if (currentIndex >= items.length) {
+    if (step.done === true) {
       return;
     }
 
-    nextIndex += 1;
-    const item = items[currentIndex];
-
-    if (item !== undefined) {
-      results[currentIndex] = await worker(item, currentIndex);
-    }
+    const [currentIndex, item] = step.value;
+    results[currentIndex] = await worker(item, currentIndex);
 
     await runNext();
   };

@@ -47,7 +47,18 @@ const safeRelativePathSchema = z
       "Must be a safe relative path (no absolute paths or '..' segments)",
   });
 
-const areaKeySchema = z
+const arePathsEqualOrOverlapping = (pathA: string, pathB: string) => {
+  const lowerA = pathA.toLowerCase();
+  const lowerB = pathB.toLowerCase();
+
+  return (
+    lowerA === lowerB ||
+    lowerA.startsWith(`${lowerB}/`) ||
+    lowerB.startsWith(`${lowerA}/`)
+  );
+};
+
+export const areaKeySchema = z
   .string()
   .min(1)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u, {
@@ -171,7 +182,11 @@ const normalizeReposRecord = (
   return entries;
 };
 
-const FORBIDDEN_REPO_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+export const FORBIDDEN_REPO_NAMES = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 const repoNameSchema = z
   .string()
@@ -179,6 +194,200 @@ const repoNameSchema = z
   .refine((val) => !FORBIDDEN_REPO_NAMES.has(val), {
     message: "Repository name is a reserved JavaScript property name",
   });
+
+const checkRepoAreas = (
+  repos: Record<string, RepoYamlValue>,
+  issues: z.core.$ZodRawIssue[]
+) => {
+  const seenAreas = new Map<string, string>();
+  let hasImplicitOtherArea = false;
+
+  for (const [name, value] of Object.entries(repos)) {
+    const parsedObj = repoObjectEntrySchema.safeParse(value);
+    const area = parsedObj.success ? parsedObj.data.area : undefined;
+
+    if (area === undefined) {
+      hasImplicitOtherArea = true;
+    } else {
+      const lowerArea = area.toLowerCase();
+      const existingArea = seenAreas.get(lowerArea);
+
+      if (existingArea !== undefined && existingArea !== area) {
+        issues.push({
+          code: "custom",
+          input: area,
+          message: `Case-colliding area name "${area}" conflicts with "${existingArea}"`,
+          path: ["repos", name, "area"],
+        });
+      } else {
+        seenAreas.set(lowerArea, area);
+      }
+    }
+  }
+
+  const otherArea = seenAreas.get("other");
+
+  if (
+    hasImplicitOtherArea &&
+    otherArea !== undefined &&
+    otherArea !== "other"
+  ) {
+    issues.push({
+      code: "custom",
+      input: otherArea,
+      message: `Case-colliding area name "${otherArea}" conflicts with implicit default area "other"`,
+      path: ["repos"],
+    });
+  }
+};
+
+const findOverlappingPath = (
+  lowerRelPath: string,
+  seenPaths: ReadonlyMap<string, string>
+) => {
+  for (const [existingLower, existingPath] of seenPaths.entries()) {
+    if (
+      lowerRelPath.startsWith(`${existingLower}/`) ||
+      existingLower.startsWith(`${lowerRelPath}/`)
+    ) {
+      return existingPath;
+    }
+  }
+
+  return null;
+};
+
+const checkRepoTargetPaths = (
+  repos: Record<string, RepoYamlValue>,
+  issues: z.core.$ZodRawIssue[]
+) => {
+  const seenPaths = new Map<string, string>();
+
+  for (const [name, value] of Object.entries(repos)) {
+    const parsedObj = repoObjectEntrySchema.safeParse(value);
+    const explicitPath = parsedObj.success ? parsedObj.data.path : undefined;
+    const rawRelPath = explicitPath ?? name;
+
+    const issuePath: PropertyKey[] =
+      explicitPath === undefined ? ["repos", name] : ["repos", name, "path"];
+
+    if (!isSafeRelativePath(rawRelPath)) {
+      issues.push({
+        code: "custom",
+        input: rawRelPath,
+        message: `Invalid repository path derived from "${rawRelPath}"`,
+        path: issuePath,
+      });
+
+      continue;
+    }
+
+    const relPath = normalizeRelativePosixPath(rawRelPath);
+    const lowerRelPath = relPath.toLowerCase();
+    const existingExact = seenPaths.get(lowerRelPath);
+
+    if (existingExact === undefined) {
+      const overlapping = findOverlappingPath(lowerRelPath, seenPaths);
+
+      if (overlapping !== null) {
+        issues.push({
+          code: "custom",
+          input: relPath,
+          message: `Overlapping repository target path: "${relPath}" conflicts with "${overlapping}"`,
+          path: issuePath,
+        });
+      }
+    } else {
+      issues.push({
+        code: "custom",
+        input: relPath,
+        message: `Duplicate repository target path: "${relPath}"`,
+        path: issuePath,
+      });
+    }
+
+    seenPaths.set(lowerRelPath, relPath);
+  }
+};
+
+const validateSingleSkillTarget = (
+  rawTarget: string,
+  index: number,
+  normalizedReposDir: string,
+  normalizedSkillsSource: string,
+  seenTargets: string[],
+  issues: z.core.$ZodRawIssue[]
+) => {
+  const normalized = normalizeRelativePosixPath(rawTarget);
+
+  if (arePathsEqualOrOverlapping(normalized, normalizedSkillsSource)) {
+    issues.push({
+      code: "custom",
+      input: rawTarget,
+      message: `Skills target "${normalized}" overlaps canonical skills source "${normalizedSkillsSource}"`,
+      path: ["skills", "targets", index],
+    });
+
+    return;
+  }
+
+  if (arePathsEqualOrOverlapping(normalized, normalizedReposDir)) {
+    issues.push({
+      code: "custom",
+      input: rawTarget,
+      message: `Skills target "${normalized}" overlaps reposDir "${normalizedReposDir}"`,
+      path: ["skills", "targets", index],
+    });
+
+    return;
+  }
+
+  const colliding = seenTargets.find((existing) =>
+    arePathsEqualOrOverlapping(normalized, existing)
+  );
+
+  if (colliding !== undefined) {
+    issues.push({
+      code: "custom",
+      input: rawTarget,
+      message: `Duplicate or overlapping skills target "${normalized}" conflicts with "${colliding}"`,
+      path: ["skills", "targets", index],
+    });
+
+    return;
+  }
+
+  seenTargets.push(normalized);
+};
+
+const checkSkillsTargets = (
+  reposDir: string,
+  targets: readonly string[],
+  issues: z.core.$ZodRawIssue[]
+) => {
+  const normalizedReposDir = normalizeRelativePosixPath(reposDir);
+
+  const normalizedSkillsSource = normalizeRelativePosixPath(
+    DEFAULT_SKILLS_SOURCE_DIR
+  );
+
+  const seenTargets: string[] = [];
+
+  for (let i = 0; i < targets.length; i += 1) {
+    const rawTarget = targets[i];
+
+    if (rawTarget !== undefined) {
+      validateSingleSkillTarget(
+        rawTarget,
+        i,
+        normalizedReposDir,
+        normalizedSkillsSource,
+        seenTargets,
+        issues
+      );
+    }
+  }
+};
 
 export const homeRepoConfigSchema = z
   .strictObject({
@@ -191,55 +400,13 @@ export const homeRepoConfigSchema = z
     }),
   })
   .check((ctx) => {
-    const seenPaths = new Set<string>();
-
-    for (const [name, value] of Object.entries(ctx.value.repos)) {
-      const parsedObj = repoObjectEntrySchema.safeParse(value);
-      const explicitPath = parsedObj.success ? parsedObj.data.path : undefined;
-      const rawRelPath = explicitPath ?? name;
-
-      const issuePath: PropertyKey[] =
-        explicitPath === undefined ? ["repos", name] : ["repos", name, "path"];
-
-      if (!isSafeRelativePath(rawRelPath)) {
-        ctx.issues.push({
-          code: "custom",
-          input: rawRelPath,
-          message: `Invalid repository path derived from "${rawRelPath}"`,
-          path: issuePath,
-        });
-
-        continue;
-      }
-
-      const relPath = normalizeRelativePosixPath(rawRelPath);
-
-      if (seenPaths.has(relPath)) {
-        ctx.issues.push({
-          code: "custom",
-          input: relPath,
-          message: `Duplicate repository target path: "${relPath}"`,
-          path: issuePath,
-        });
-      } else {
-        for (const existingPath of seenPaths) {
-          if (
-            relPath.startsWith(`${existingPath}/`) ||
-            existingPath.startsWith(`${relPath}/`)
-          ) {
-            ctx.issues.push({
-              code: "custom",
-              input: relPath,
-              message: `Overlapping repository target path: "${relPath}" conflicts with "${existingPath}"`,
-              path: issuePath,
-            });
-            break;
-          }
-        }
-      }
-
-      seenPaths.add(relPath);
-    }
+    checkRepoAreas(ctx.value.repos, ctx.issues);
+    checkRepoTargetPaths(ctx.value.repos, ctx.issues);
+    checkSkillsTargets(
+      ctx.value.reposDir,
+      ctx.value.skills.targets,
+      ctx.issues
+    );
   });
 
 export const generateConfigJsonSchema = () =>
@@ -333,6 +500,12 @@ export const validateCandidateRepoAddition = (
   if (FORBIDDEN_REPO_NAMES.has(entry.name)) {
     throw new Error(
       `Invalid repository options:\n  - repos.${entry.name}: Repository name "${entry.name}" is reserved`
+    );
+  }
+
+  if (config.repos.some((existing) => existing.name === entry.name)) {
+    throw new Error(
+      `Repository "${entry.name}" already exists in ${CONFIG_FILENAME}.`
     );
   }
 
@@ -615,6 +788,25 @@ export const appendReposToConfigFile = async (
   const configPath = path.join(rootDir, CONFIG_FILENAME);
   const raw = await readFile(configPath, "utf-8");
   const doc = YAML.parseDocument(raw, { stringKeys: true });
+
+  if (doc.errors.length > 0) {
+    const errorLines = formatBulletList(doc.errors.map((e) => e.message));
+
+    throw new Error(`Invalid ${CONFIG_FILENAME}:\n${errorLines}`);
+  }
+
+  const batchNames = new Set<string>();
+
+  for (const entry of entries) {
+    if (batchNames.has(entry.name)) {
+      throw new Error(
+        `Duplicate repository "${entry.name}" in batch addition.`
+      );
+    }
+
+    batchNames.add(entry.name);
+  }
+
   const existingNode = doc.get("repos", true);
 
   if (YAML.isMap(existingNode)) {
@@ -629,7 +821,11 @@ export const appendReposToConfigFile = async (
 
       existingNode.set(entry.name, doc.createNode(toYamlRepoValue(entry)));
     }
-  } else {
+  } else if (
+    existingNode === undefined ||
+    existingNode === null ||
+    (YAML.isScalar(existingNode) && existingNode.value === null)
+  ) {
     const nextMap = new YAML.YAMLMap();
     nextMap.flow = false;
 
@@ -638,6 +834,10 @@ export const appendReposToConfigFile = async (
     }
 
     doc.set("repos", nextMap);
+  } else {
+    throw new Error(
+      `Invalid ${CONFIG_FILENAME}:\n  - repos: Expected a YAML mapping`
+    );
   }
 
   const nextYaml = doc.toString({ indent: 2, lineWidth: 100 });
