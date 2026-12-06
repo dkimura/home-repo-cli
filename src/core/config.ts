@@ -171,10 +171,19 @@ const normalizeReposRecord = (
   return entries;
 };
 
+const FORBIDDEN_REPO_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
+const repoNameSchema = z
+  .string()
+  .min(1)
+  .refine((val) => !FORBIDDEN_REPO_NAMES.has(val), {
+    message: "Repository name is a reserved JavaScript property name",
+  });
+
 export const homeRepoConfigSchema = z
   .strictObject({
     claude: claudeModeSchema.default("pointer"),
-    repos: z.record(z.string().min(1), repoValueSchema).default({}),
+    repos: z.record(repoNameSchema, repoValueSchema).default({}),
     reposDir: safeRelativePathSchema.default(DEFAULT_REPOS_DIR),
     skills: skillsConfigSchema.default({
       mode: "symlink",
@@ -321,6 +330,12 @@ export const validateCandidateRepoAddition = (
   config: HomeRepoConfig,
   entry: RepoEntry
 ) => {
+  if (FORBIDDEN_REPO_NAMES.has(entry.name)) {
+    throw new Error(
+      `Invalid repository options:\n  - repos.${entry.name}: Repository name "${entry.name}" is reserved`
+    );
+  }
+
   const reposRecord: Record<string, RepoYamlValue> = {};
 
   for (const existing of config.repos) {
@@ -550,6 +565,19 @@ export const parseConfigYaml = (rawYaml: string) => {
   }
 
   const orderedRepoNames = extractOrderedRepoNames(doc);
+
+  if (orderedRepoNames !== null) {
+    const forbidden = orderedRepoNames.filter((name) =>
+      FORBIDDEN_REPO_NAMES.has(name)
+    );
+
+    if (forbidden.length > 0) {
+      throw new Error(
+        `Invalid ${CONFIG_FILENAME}:\n  - repos: Reserved repository name(s) not allowed: ${forbidden.join(", ")}`
+      );
+    }
+  }
+
   const rawParsed: unknown = doc.toJS();
   const result = homeRepoConfigSchema.safeParse(rawParsed ?? {});
 

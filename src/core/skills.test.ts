@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   access,
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
@@ -246,6 +249,35 @@ describe("skills sync", () => {
 
       const upgraded = await syncSkills(tmpDir, config);
       expect(upgraded[0]?.action).toBe("copied");
+
+      await mkdir(path.join(tmpDir, "skills/deploy/scripts"), {
+        recursive: true,
+      });
+      await writeFile(
+        path.join(tmpDir, "skills/deploy/scripts/run.sh"),
+        "#!/bin/sh\necho ok\n",
+        "utf-8"
+      );
+      await symlink(
+        "scripts/run.sh",
+        path.join(tmpDir, "skills/deploy/run-link.sh")
+      );
+
+      const withLink = await syncSkills(tmpDir, config);
+      expect(withLink[0]?.action).toBe("copied");
+      expect(
+        await readlink(path.join(tmpDir, ".claude/skills/deploy/run-link.sh"))
+      ).toBe("scripts/run.sh");
+
+      const afterLinkSecond = await syncSkills(tmpDir, config);
+      expect(afterLinkSecond[0]?.action).toBe("unchanged");
+
+      await chmod(path.join(tmpDir, "skills/deploy/scripts/run.sh"), 0o755);
+      const afterChmodList = await listSkillsWithStatus(tmpDir, config);
+      expect(afterChmodList[0]?.targets[0]?.state).toBe("outdated");
+
+      const afterChmodSync = await syncSkills(tmpDir, config);
+      expect(afterChmodSync[0]?.action).toBe("copied");
 
       await rm(path.join(tmpDir, "skills/deploy"), {
         force: true,

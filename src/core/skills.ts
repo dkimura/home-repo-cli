@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
   access,
+  constants,
   cp,
   lstat,
   mkdir,
@@ -171,10 +172,17 @@ export const discoverSkills = async (rootDir: string) => {
 
   try {
     entries = await readdir(sourceDir, { withFileTypes: true });
-  } catch {
-    const empty: DiscoveredSkill[] = [];
+  } catch (error) {
+    const errCode =
+      error instanceof Error && "code" in error ? error.code : undefined;
 
-    return empty;
+    if (errCode === "ENOENT") {
+      const empty: DiscoveredSkill[] = [];
+
+      return empty;
+    }
+
+    throw error;
   }
 
   const dirs = entries
@@ -273,9 +281,20 @@ interface SkillTreeNode {
   rel: string;
   kind: "dir" | "file" | "symlink";
   content?: Buffer;
+  executable?: boolean;
   linkTarget?: string;
   children?: SkillTreeNode[];
 }
+
+const isExecutableFile = async (filePath: string) => {
+  try {
+    await access(filePath, constants.X_OK);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const collectSkillTree = async (
   rootDir: string,
@@ -316,9 +335,15 @@ const collectSkillTree = async (
       }
 
       if (stat.isFile()) {
+        const [content, executable] = await Promise.all([
+          readFile(fullPath),
+          isExecutableFile(fullPath),
+        ]);
+
         const node: SkillTreeNode = {
+          content,
+          executable,
           rel,
-          content: await readFile(fullPath),
           kind: "file",
         };
 
@@ -352,7 +377,8 @@ const feedSkillTreeHash = (
       hash.update(`symlink:${node.rel}:${node.linkTarget ?? ""}\n`);
     } else {
       const content = node.content ?? Buffer.alloc(0);
-      hash.update(`file:${node.rel}:${content.length}\n`);
+      const execFlag = node.executable === true ? "x" : "-";
+      hash.update(`file:${node.rel}:${execFlag}:${content.length}\n`);
       hash.update(content);
       hash.update("\n");
     }
@@ -521,7 +547,7 @@ export interface SyncSkillsOptions {
   prune?: boolean;
 }
 
-const replaceDirectoryAtomically = async (
+const replaceDirectoryViaBackup = async (
   stagingPath: string,
   destPath: string,
   targetDir: string
@@ -630,7 +656,10 @@ const syncSkillToTarget = async (
   );
 
   try {
-    await cp(skill.dirPath, stagingPath, { recursive: true });
+    await cp(skill.dirPath, stagingPath, {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
 
     await writeFile(
       path.join(stagingPath, MANAGED_COPY_MARKER),
@@ -638,7 +667,7 @@ const syncSkillToTarget = async (
       "utf-8"
     );
 
-    await replaceDirectoryAtomically(stagingPath, destPath, targetDir);
+    await replaceDirectoryViaBackup(stagingPath, destPath, targetDir);
   } catch (error) {
     await rm(stagingPath, { force: true, recursive: true });
     throw error;
@@ -668,7 +697,11 @@ const pruneStaleEntries = async (
     return empty;
   }
 
-  const candidates = entries.filter((entry) => !validSkillDirs.has(entry.name));
+  const candidates = entries.filter(
+    (entry) =>
+      !validSkillDirs.has(entry.name) &&
+      !entry.name.startsWith(".home-repo-skill-")
+  );
 
   const results = await Promise.all(
     candidates.map(async (entry) => {

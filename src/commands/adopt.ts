@@ -22,6 +22,7 @@ import {
   inferRepoNameFromUrl,
   isInsideOrSameDir,
   normalizeGitUrl,
+  redactGitUrl,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
@@ -437,35 +438,73 @@ const printImportResults = (
 
 const applyImportedRepos = async (
   rootDir: string,
+  baseConfig: HomeRepoConfig,
   toImport: readonly RepoEntry[],
   items: DiscoveredExternalRepo[],
   shouldClone: boolean
 ) => {
-  const config = await appendReposToConfigFile(rootDir, toImport);
   let hasErrors = false;
+
+  const preChecks = await Promise.all(
+    toImport.map(async (entry) => {
+      const relPath = getRepoRelativePath(baseConfig, entry);
+      const targetDir = resolveSafePath(rootDir, relPath);
+
+      if (!(await isGitRepo(targetDir))) {
+        return { entry, ok: true as const };
+      }
+
+      const existingOrigin = await getOriginUrl(targetDir);
+
+      if (
+        existingOrigin === null ||
+        !areGitUrlsEquivalent(existingOrigin, entry.url)
+      ) {
+        return {
+          entry,
+          error: `existing repository at ${relPath} has mismatched origin "${existingOrigin === null ? "none" : redactGitUrl(existingOrigin)}" (expected "${redactGitUrl(entry.url)}")`,
+          ok: false as const,
+        };
+      }
+
+      return { entry, ok: true as const };
+    })
+  );
+
+  const validToImport: RepoEntry[] = [];
+
+  for (const check of preChecks) {
+    if (check.ok) {
+      validToImport.push(check.entry);
+    } else {
+      hasErrors = true;
+
+      const item = items.find(
+        (i) => i.name === check.entry.name && i.status === "imported"
+      );
+
+      if (item !== undefined) {
+        item.status = "failed";
+        item.detail = check.error;
+      }
+    }
+  }
+
+  if (validToImport.length === 0) {
+    return { config: baseConfig, hasErrors };
+  }
+
+  const config = await appendReposToConfigFile(rootDir, validToImport);
 
   if (shouldClone) {
     const cloneOutcomes = await mapWithConcurrency(
-      toImport,
+      validToImport,
       resolveDefaultConcurrency(),
       async (entry) => {
         const relPath = getRepoRelativePath(config, entry);
         const targetDir = resolveSafePath(rootDir, relPath);
 
         if (await isGitRepo(targetDir)) {
-          const existingOrigin = await getOriginUrl(targetDir);
-
-          if (
-            existingOrigin === null ||
-            !areGitUrlsEquivalent(existingOrigin, entry.url)
-          ) {
-            return {
-              error: `existing repository at ${relPath} has mismatched origin "${existingOrigin ?? "none"}" (expected "${entry.url}")`,
-              name: entry.name,
-              ok: false,
-            };
-          }
-
           return { name: entry.name, ok: true };
         }
 
@@ -553,6 +592,7 @@ export const runImport = async (options: ImportOptions) => {
   if (options.apply === true && toImport.length > 0) {
     ({ config, hasErrors } = await applyImportedRepos(
       rootDir,
+      config,
       toImport,
       items,
       options.clone

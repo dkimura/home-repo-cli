@@ -20,6 +20,7 @@ import {
   areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 
@@ -87,6 +88,12 @@ const collectRepoStatusFindings = (
 
   if (status.upstream === undefined || status.upstream === "") {
     warnings.push("no upstream tracking branch");
+  } else if (status.upstreamGone === true) {
+    warnings.push(`upstream tracking branch "${status.upstream}" is gone`);
+  } else if (!status.upstream.startsWith("origin/")) {
+    warnings.push(
+      `upstream tracking branch "${status.upstream}" is not on origin`
+    );
   }
 
   return { errors, warnings };
@@ -117,7 +124,7 @@ const checkSingleRepo = async (
 
   if (hasOriginMismatch) {
     preErrors.push(
-      `origin mismatch (expected "${repo.url}", got "${originUrl ?? "none"}")`
+      `origin mismatch (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`
     );
   }
 

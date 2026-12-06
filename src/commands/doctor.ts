@@ -14,6 +14,7 @@ import {
   areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
+  redactGitUrl,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
@@ -109,7 +110,7 @@ const checkRepoOrigins = async (rootDir: string, config: HomeRepoConfig) => {
         return null;
       }
 
-      return `${repo.name} (expected "${repo.url}", got "${originUrl ?? "none"}")`;
+      return `${repo.name} (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`;
     })
   );
 

@@ -8,6 +8,7 @@ import {
   inferRepoNameFromUrl,
   isSafeRelativePath,
   normalizeGitUrl,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 import {
@@ -83,6 +84,21 @@ describe("paths utilities", () => {
         "/workspace/remotes/app.git/"
       )
     ).toBe(true);
+    expect(
+      areGitUrlsEquivalent(
+        "git@example.test:team/app.git",
+        "git@example.test:/team/app.git"
+      )
+    ).toBe(false);
+    expect(
+      areGitUrlsEquivalent(
+        "https://example.test/team/app?a=1",
+        "https://example.test/team/app?a=2"
+      )
+    ).toBe(false);
+    expect(
+      redactGitUrl("https://user:secret-token@github.com/acme/app.git?foo=bar")
+    ).toBe("https://github.com/acme/app.git");
     expect(normalizeGitUrl("https://github.com/acme/storefront.git")).toBe(
       "remote:github.com/acme/storefront"
     );
@@ -251,6 +267,16 @@ describe("homeRepoConfigSchema", () => {
     expect(legacyErr).toContain('"areas"');
     expect(legacyErr).toContain('Convert "repos" from a list to a map');
     expect(legacyErr).toContain('Remove repo "hint"');
+
+    let protoErr = "";
+
+    try {
+      parseConfigYaml("repos:\n  __proto__: https://example.com/a.git\n");
+    } catch (error) {
+      protoErr = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(protoErr).toContain("Reserved repository name");
   });
 
   test("appendRepoToConfigFile and removeRepoFromConfigFile preserve YAML comments, key order, and shorthand", async () => {

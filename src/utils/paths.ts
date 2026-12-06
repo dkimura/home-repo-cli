@@ -191,7 +191,9 @@ const normalizeSchemeGitUrl = (trimmed: string) => {
       return null;
     }
 
-    return `remote:${host}${portSuffix}/${cleanPath}`;
+    const queryAndHash = `${parsed.search}${parsed.hash}`;
+
+    return `remote:${host}${portSuffix}/${cleanPath}${queryAndHash}`;
   } catch {
     return null;
   }
@@ -228,15 +230,19 @@ const normalizeScpGitUrl = (trimmed: string) => {
     return null;
   }
 
-  const rawPath = stripLeadingChar(
-    stripTrailingChar(trimmed.slice(colonIdx + 1), "/"),
-    "/"
-  );
+  const afterColon = trimmed.slice(colonIdx + 1);
+  const isAbsoluteSshPath = afterColon.startsWith("/");
+
+  const rawPath = stripLeadingChar(stripTrailingChar(afterColon, "/"), "/");
 
   const cleanPath = stripDotGitSuffix(rawPath);
 
   if (cleanPath === "") {
     return null;
+  }
+
+  if (isAbsoluteSshPath) {
+    return `scp-abs:${host}/${cleanPath}`;
   }
 
   return `remote:${host}/${cleanPath}`;
@@ -274,3 +280,31 @@ export const normalizeGitUrl = (rawUrl: string) => {
  */
 export const areGitUrlsEquivalent = (urlA: string, urlB: string) =>
   normalizeGitUrl(urlA) === normalizeGitUrl(urlB);
+
+/**
+ * Strip embedded credentials, query parameters, and fragments from a git URL for safe logging.
+ */
+export const redactGitUrl = (rawUrl: string) => {
+  const trimmed = rawUrl.trim();
+
+  if (!trimmed.includes("://")) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+
+    if (!DEFAULT_PROTOCOL_PORTS.has(parsed.protocol)) {
+      return trimmed;
+    }
+
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+};

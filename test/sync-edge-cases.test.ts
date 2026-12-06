@@ -423,4 +423,54 @@ describe("sync edge cases", () => {
       await rm(sandbox, { force: true, recursive: true });
     }
   });
+
+  test("sync --pull skips non-origin upstream and pruned gone upstream instead of reporting up-to-date", async () => {
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-upstream-guards-")
+    );
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const svc = await createSeededRepo(remotesDir, "svc");
+      const other = await createSeededRepo(remotesDir, "other");
+
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd(svc.bareDir, { cwd: homeDir, sync: true });
+
+      const cloneDir = path.join(homeDir, "repos/svc");
+      await runGit(["remote", "add", "upstream", other.bareDir], cloneDir);
+      await runGit(["fetch", "upstream"], cloneDir);
+
+      const { stdout: branchName } = await runGit(
+        ["rev-parse", "--abbrev-ref", "HEAD"],
+        cloneDir
+      );
+
+      await runGit(
+        ["branch", "--set-upstream-to", `upstream/${branchName}`],
+        cloneDir
+      );
+
+      const nonOriginSync = await runSync({ cwd: homeDir, pull: true });
+      expect(nonOriginSync.hasErrors).toBe(false);
+      expect(nonOriginSync.repos[0]?.action).toBe("skipped");
+      expect(nonOriginSync.repos[0]?.detail).toContain("not on origin");
+
+      await runGit(["checkout", "-b", "temp-feature"], cloneDir);
+      await runGit(["push", "-u", "origin", "temp-feature"], cloneDir);
+      await runGit(["push", "origin", "--delete", "temp-feature"], cloneDir);
+
+      const goneSync = await runSync({ cwd: homeDir, pull: true });
+      expect(goneSync.hasErrors).toBe(false);
+      expect(goneSync.repos[0]?.action).toBe("skipped");
+      expect(goneSync.repos[0]?.detail).toContain("upstream branch is gone");
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
 });

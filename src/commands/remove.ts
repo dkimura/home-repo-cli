@@ -22,6 +22,7 @@ import {
   findHomeRepoRoot,
   isInsideOrSameDir,
   normalizeRelativePosixPath,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 
@@ -45,6 +46,12 @@ const SAFE_ENV_FILENAMES = new Set([
 ]);
 
 const isSensitiveLocalFile = (relFilePath: string) => {
+  const segments = relFilePath.split("/");
+
+  if (segments.includes("node_modules")) {
+    return false;
+  }
+
   const base = path.posix.basename(relFilePath);
 
   if (SENSITIVE_LOCAL_FILENAMES.has(base)) {
@@ -68,6 +75,50 @@ const pathExistsLstat = async (targetPath: string) => {
   }
 };
 
+const assertNoOtherRepoSharesTarget = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  removingName: string,
+  relPath: string,
+  targetReal: string
+) => {
+  const otherRepos = config.repos.filter((repo) => repo.name !== removingName);
+
+  const collisions = await Promise.all(
+    otherRepos.map(async (other) => {
+      const otherRel = getRepoRelativePath(config, other);
+      const otherDir = resolveSafePath(rootDir, otherRel);
+
+      if (!(await pathExistsLstat(otherDir))) {
+        return null;
+      }
+
+      try {
+        const otherReal = await realpath(otherDir);
+
+        if (
+          isInsideOrSameDir(otherReal, targetReal) ||
+          isInsideOrSameDir(targetReal, otherReal)
+        ) {
+          return other.name;
+        }
+      } catch {
+        return null;
+      }
+
+      return null;
+    })
+  );
+
+  const shared = collisions.filter((item): item is string => item !== null);
+
+  if (shared.length > 0) {
+    throw new Error(
+      `Refusing to delete "${removingName}" (${relPath}): target overlaps another registered repository (${shared.join(", ")}).`
+    );
+  }
+};
+
 const assertWithinDeleteBoundary = async (
   rootDir: string,
   config: HomeRepoConfig,
@@ -80,6 +131,14 @@ const assertWithinDeleteBoundary = async (
   let reposReal: string | null = null;
 
   if (await pathExistsLstat(reposDirPath)) {
+    const reposStat = await lstat(reposDirPath);
+
+    if (reposStat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to delete "${name}" (${relPath}): reposDir is a symlink outside managed boundary.`
+      );
+    }
+
     reposReal = await realpath(reposDirPath);
 
     if (!isInsideOrSameDir(reposReal, rootReal) || reposReal === rootReal) {
@@ -99,20 +158,27 @@ const assertWithinDeleteBoundary = async (
   const ancestorChecks = await Promise.all(
     ancestorPaths.map(async (ancestorPath) => {
       if (!(await pathExistsLstat(ancestorPath))) {
-        return true;
+        return { ok: true };
+      }
+
+      const ancestorStat = await lstat(ancestorPath);
+
+      if (ancestorStat.isSymbolicLink()) {
+        return { ok: false, symlink: true };
       }
 
       const ancestorReal = await realpath(ancestorPath);
 
-      return (
-        isInsideOrSameDir(ancestorReal, rootReal) && ancestorReal !== rootReal
-      );
+      const inside =
+        isInsideOrSameDir(ancestorReal, rootReal) && ancestorReal !== rootReal;
+
+      return { ok: inside, symlink: false };
     })
   );
 
-  if (ancestorChecks.some((inside) => !inside)) {
+  if (ancestorChecks.some((check) => !check.ok)) {
     throw new Error(
-      `Refusing to delete "${name}" (${relPath}): path resolves outside Home Repo boundary.`
+      `Refusing to delete "${name}" (${relPath}): path traverses a symlink or resolves outside Home Repo boundary.`
     );
   }
 
@@ -147,6 +213,14 @@ const assertWithinDeleteBoundary = async (
     );
   }
 
+  await assertNoOtherRepoSharesTarget(
+    rootDir,
+    config,
+    name,
+    relPath,
+    targetReal
+  );
+
   return true;
 };
 
@@ -179,7 +253,7 @@ const collectDeleteBlockReasons = (
 
   if (originUrl !== null && !areGitUrlsEquivalent(originUrl, expectedUrl)) {
     reasons.push(
-      `origin mismatch (expected "${expectedUrl}", got "${originUrl}")`
+      `origin mismatch (expected "${redactGitUrl(expectedUrl)}", got "${redactGitUrl(originUrl)}")`
     );
   } else if (
     originUrl === null &&
@@ -300,7 +374,14 @@ export const runRemove = async (name: string, options: RemoveOptions) => {
     }
   }
 
-  const updatedConfig = await removeRepoFromConfigFile(rootDir, name);
+  const candidateAfterRemove: HomeRepoConfig = {
+    ...config,
+    repos: config.repos.filter((r) => r.name !== name),
+  };
+
+  const docChanges = await planDocsChanges(rootDir, candidateAfterRemove);
+
+  await removeRepoFromConfigFile(rootDir, name);
   console.log(`Removed "${name}" from ${CONFIG_FILENAME}`);
 
   if (options.deleteFiles === true && hasDeleteTarget) {
@@ -308,7 +389,6 @@ export const runRemove = async (name: string, options: RemoveOptions) => {
     console.log(`  - deleted ${relPath}`);
   }
 
-  const docChanges = await planDocsChanges(rootDir, updatedConfig);
   await applyDocsChanges(docChanges);
 
   for (const change of docChanges) {

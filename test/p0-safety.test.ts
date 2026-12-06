@@ -151,7 +151,7 @@ describe("P0 safety guards", () => {
       const secretClone = path.join(homeDir, "repos/secret-svc");
       await writeFile(
         path.join(secretClone, ".gitignore"),
-        ".env\nnode_modules/\n",
+        ".env\nlocal/\nnode_modules/\n",
         "utf-8"
       );
       await runGit(["config", "user.email", "test@example.com"], secretClone);
@@ -159,8 +159,9 @@ describe("P0 safety guards", () => {
       await runGit(["add", ".gitignore"], secretClone);
       await runGit(["commit", "-m", "Add gitignore"], secretClone);
       await runGit(["push", "origin", "HEAD"], secretClone);
+      await mkdir(path.join(secretClone, "local"), { recursive: true });
       await writeFile(
-        path.join(secretClone, ".env"),
+        path.join(secretClone, "local/.env"),
         "API_KEY=supersecret\n",
         "utf-8"
       );
@@ -170,10 +171,13 @@ describe("P0 safety guards", () => {
       });
 
       expect(secretErr).toContain("ignored local secret/config files");
-      expect(secretErr).toContain(".env");
+      expect(secretErr).toContain("local/.env");
       expect(await pathExists(secretClone)).toBe(true);
 
-      await rm(path.join(secretClone, ".env"));
+      await rm(path.join(secretClone, "local"), {
+        force: true,
+        recursive: true,
+      });
       await runGit(["remote", "set-url", "origin", bareB], secretClone);
 
       const originErr = await captureErrorMessage(async () => {
@@ -247,8 +251,56 @@ describe("P0 safety guards", () => {
         });
       });
 
-      expect(escapeErr).toContain("outside Home Repo");
+      expect(escapeErr).toContain("outside");
       expect(await pathExists(path.join(externalCheckout, "keep.txt"))).toBe(
+        true
+      );
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
+
+  test("remove --delete-files refuses deleting checkout reached via internal symlink alias even with --force", async () => {
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-rm-alias-")
+    );
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const bareA = await createSeededBareRepo(remotesDir, "app");
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd(bareA, {
+        cwd: homeDir,
+        name: "real-app",
+        path: "team/app",
+        sync: true,
+      });
+      await runAdd(bareA, {
+        cwd: homeDir,
+        name: "alias-app",
+        path: "alias/app",
+        sync: false,
+      });
+      await symlink(
+        path.join(homeDir, "repos/team"),
+        path.join(homeDir, "repos/alias")
+      );
+
+      const aliasErr = await captureErrorMessage(async () => {
+        await runRemove("alias-app", {
+          cwd: homeDir,
+          deleteFiles: true,
+          force: true,
+        });
+      });
+
+      expect(aliasErr).toContain("symlink");
+      expect(await pathExists(path.join(homeDir, "repos/team/app/.git"))).toBe(
         true
       );
     } finally {

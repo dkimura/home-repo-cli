@@ -23,6 +23,7 @@ import {
   areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 
@@ -79,6 +80,76 @@ const getDryRunDetail = (exists: boolean, pull: boolean, url: string) => {
 const formatDetailSuffix = (detail?: string) =>
   detail !== undefined && detail !== "" ? ` (${detail})` : "";
 
+const mapPullResultToOutcome = (
+  name: string,
+  relPath: string,
+  pullRes: Awaited<ReturnType<typeof pullFastForward>>
+) => {
+  if (pullRes.status === "pulled") {
+    return { name, relPath, action: "pulled" } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === UP_TO_DATE_ACTION) {
+    return {
+      name,
+      relPath,
+      action: UP_TO_DATE_ACTION,
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-dirty") {
+    return {
+      name,
+      relPath,
+      action: "skipped",
+      detail: "fetched; skipped pull (working tree is dirty)",
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-no-upstream") {
+    return {
+      name,
+      relPath,
+      action: "fetched",
+      detail: "no upstream configured",
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-upstream-gone") {
+    return {
+      name,
+      relPath,
+      action: "skipped",
+      detail: "fetched; skipped pull (upstream branch is gone)",
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "skipped-non-origin-upstream") {
+    return {
+      name,
+      relPath,
+      action: "skipped",
+      detail: `fetched; skipped pull (upstream "${pullRes.upstream}" is not on origin)`,
+    } satisfies RepoSyncOutcome;
+  }
+
+  if (pullRes.status === "failed") {
+    return {
+      name,
+      relPath,
+      action: "failed",
+      detail: pullRes.message,
+    } satisfies RepoSyncOutcome;
+  }
+
+  return {
+    name,
+    relPath,
+    action: "skipped",
+    detail: "fetched; skipped pull (not fast-forwardable)",
+  } satisfies RepoSyncOutcome;
+};
+
 const syncSingleRepo = async (
   rootDir: string,
   config: HomeRepoConfig,
@@ -116,7 +187,7 @@ const syncSingleRepo = async (
       return {
         relPath,
         action: "failed",
-        detail: `origin mismatch (expected "${repo.url}", got "${originUrl ?? "none"}")`,
+        detail: `origin mismatch (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`,
         name: repo.name,
       } satisfies RepoSyncOutcome;
     }
@@ -126,55 +197,7 @@ const syncSingleRepo = async (
     if (pull) {
       const pullRes = await pullFastForward(targetDir);
 
-      if (pullRes.status === "pulled") {
-        return {
-          relPath,
-          action: "pulled",
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      if (pullRes.status === UP_TO_DATE_ACTION) {
-        return {
-          relPath,
-          action: UP_TO_DATE_ACTION,
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      if (pullRes.status === "skipped-dirty") {
-        return {
-          relPath,
-          action: "skipped",
-          detail: "fetched; skipped pull (working tree is dirty)",
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      if (pullRes.status === "skipped-no-upstream") {
-        return {
-          relPath,
-          action: "fetched",
-          detail: "no upstream configured",
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      if (pullRes.status === "failed") {
-        return {
-          relPath,
-          action: "failed",
-          detail: pullRes.message,
-          name: repo.name,
-        } satisfies RepoSyncOutcome;
-      }
-
-      return {
-        relPath,
-        action: "skipped",
-        detail: "fetched; skipped pull (not fast-forwardable)",
-        name: repo.name,
-      } satisfies RepoSyncOutcome;
+      return mapPullResultToOutcome(repo.name, relPath, pullRes);
     }
 
     return {

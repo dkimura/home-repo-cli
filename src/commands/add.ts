@@ -15,6 +15,7 @@ import {
   CONFIG_FILENAME,
   findHomeRepoRoot,
   inferRepoNameFromUrl,
+  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 
@@ -86,7 +87,7 @@ export const runAdd = async (url: string, options: AddOptions) => {
         !areGitUrlsEquivalent(existingOrigin, entry.url)
       ) {
         throw new Error(
-          `Existing repository at ${relPath} has origin "${existingOrigin ?? "none"}" which does not match "${entry.url}".`
+          `Existing repository at ${relPath} has origin "${existingOrigin === null ? "none" : redactGitUrl(existingOrigin)}" which does not match "${redactGitUrl(entry.url)}".`
         );
       }
 

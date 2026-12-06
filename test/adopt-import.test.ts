@@ -153,4 +153,45 @@ describe("adopt and import commands", () => {
       await rm(sandbox, { force: true, recursive: true });
     }
   });
+
+  test("import --apply does not register repo in manifest when existing clone has mismatched origin", async () => {
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-import-mismatch-")
+    );
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const ghqDir = path.join(sandbox, "ghq/org");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(ghqDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const bareA = await createSeededBareRepo(remotesDir, "app");
+      const bareBDir = path.join(remotesDir, "other");
+      await mkdir(bareBDir, { recursive: true });
+      const bareB = await createSeededBareRepo(bareBDir, "app");
+
+      await cloneRepo(bareA, path.join(ghqDir, "app"));
+      await runInit({ claude: false, cwd: homeDir });
+      await cloneRepo(bareB, path.join(homeDir, "repos/app"));
+
+      const items = await runImport({
+        apply: true,
+        clone: true,
+        cwd: homeDir,
+        from: path.join(sandbox, "ghq"),
+        maxDepth: 4,
+      });
+
+      expect(items[0]?.status).toBe("failed");
+      expect(items[0]?.detail).toContain("mismatched origin");
+      const config = await loadConfig(homeDir);
+      expect(config.repos).toHaveLength(0);
+      process.exitCode = 0;
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
 });

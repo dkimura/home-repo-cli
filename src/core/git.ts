@@ -98,6 +98,26 @@ const killProcessTree = (
   child.kill(signal);
 };
 
+const isProcessGroupAlive = (pid: number) => {
+  try {
+    process.kill(-pid, 0);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const forceKillProcessGroupIfAlive = (child: ReturnType<typeof spawn>) => {
+  if (
+    child.pid !== undefined &&
+    process.platform !== "win32" &&
+    isProcessGroupAlive(child.pid)
+  ) {
+    killProcessTree(child, "SIGKILL");
+  }
+};
+
 export const runGit = async (
   args: string[],
   cwd?: string,
@@ -157,6 +177,8 @@ export const runGit = async (
   }
 
   if (timedOut) {
+    forceKillProcessGroupIfAlive(child);
+
     throw new Error(
       `Command timed out after ${timeoutMs}ms: git ${args.join(" ")}`
     );
@@ -213,7 +235,7 @@ export const cloneRepo = async (
 };
 
 export const fetchRepo = async (repoDir: string) => {
-  await runGit(["fetch", "--prune"], repoDir);
+  await runGit(["fetch", "--prune", "origin"], repoDir);
 };
 
 export const getOriginUrl = async (repoDir: string) => {
@@ -287,6 +309,7 @@ export interface RepoGitStatus {
   exists: boolean;
   branch?: string;
   upstream?: string;
+  upstreamGone?: boolean;
   head?: string;
   dirty: boolean;
   ahead: number;
@@ -294,14 +317,70 @@ export interface RepoGitStatus {
   error?: string;
 }
 
+const parsePorcelainV2Status = (stdout: string) => {
+  let branch: string | undefined;
+  let upstream: string | undefined;
+  let head: string | undefined;
+  let ahead = 0;
+  let behind = 0;
+  let hasAheadBehind = false;
+  let dirty = false;
+
+  for (const line of stdout.split("\n")) {
+    if (!line) {
+      continue;
+    }
+
+    if (line.startsWith("# branch.oid ")) {
+      const oid = line.slice("# branch.oid ".length).trim();
+
+      if (oid && oid !== "(initial)") {
+        head = oid.slice(0, 7);
+      }
+    } else if (line.startsWith("# branch.head ")) {
+      branch = line.slice("# branch.head ".length).trim();
+    } else if (line.startsWith("# branch.upstream ")) {
+      upstream = line.slice("# branch.upstream ".length).trim();
+    } else if (line.startsWith("# branch.ab ")) {
+      const match = /\+(?<ahead>\d+)\s+-(?<behind>\d+)/u.exec(line);
+
+      if (match?.groups) {
+        ahead = Math.trunc(Number(match.groups.ahead ?? "0"));
+        behind = Math.trunc(Number(match.groups.behind ?? "0"));
+        hasAheadBehind = true;
+      }
+    } else if (!line.startsWith("# ")) {
+      dirty = true;
+    }
+  }
+
+  const upstreamGone =
+    upstream !== undefined && upstream !== "" && !hasAheadBehind;
+
+  const status: RepoGitStatus = {
+    ahead,
+    behind,
+    branch,
+    dirty,
+    head,
+    upstream,
+    upstreamGone,
+    exists: true,
+  };
+
+  return status;
+};
+
 export const getRepoStatus = async (repoDir: string) => {
   if (!(await isGitRepo(repoDir))) {
-    return {
+    const missing: RepoGitStatus = {
       ahead: 0,
       behind: 0,
       dirty: false,
       exists: false,
-    } satisfies RepoGitStatus;
+    };
+
+    return missing;
   }
 
   try {
@@ -310,57 +389,17 @@ export const getRepoStatus = async (repoDir: string) => {
       repoDir
     );
 
-    let branch: string | undefined;
-    let upstream: string | undefined;
-    let head: string | undefined;
-    let ahead = 0;
-    let behind = 0;
-    let dirty = false;
-
-    for (const line of stdout.split("\n")) {
-      if (!line) {
-        continue;
-      }
-
-      if (line.startsWith("# branch.oid ")) {
-        const oid = line.slice("# branch.oid ".length).trim();
-
-        if (oid && oid !== "(initial)") {
-          head = oid.slice(0, 7);
-        }
-      } else if (line.startsWith("# branch.head ")) {
-        branch = line.slice("# branch.head ".length).trim();
-      } else if (line.startsWith("# branch.upstream ")) {
-        upstream = line.slice("# branch.upstream ".length).trim();
-      } else if (line.startsWith("# branch.ab ")) {
-        const match = /\+(?<ahead>\d+)\s+-(?<behind>\d+)/u.exec(line);
-
-        if (match?.groups) {
-          ahead = Math.trunc(Number(match.groups.ahead ?? "0"));
-          behind = Math.trunc(Number(match.groups.behind ?? "0"));
-        }
-      } else if (!line.startsWith("# ")) {
-        dirty = true;
-      }
-    }
-
-    return {
-      ahead,
-      behind,
-      branch,
-      dirty,
-      head,
-      upstream,
-      exists: true,
-    } satisfies RepoGitStatus;
+    return parsePorcelainV2Status(stdout);
   } catch (error) {
-    return {
+    const failed: RepoGitStatus = {
       ahead: 0,
       behind: 0,
       dirty: false,
       error: error instanceof Error ? error.message : String(error),
       exists: true,
-    } satisfies RepoGitStatus;
+    };
+
+    return failed;
   }
 };
 
@@ -376,19 +415,17 @@ export const listIgnoredFiles = async (repoDir: string) => {
 
   try {
     const { stdout } = await runGit(
-      ["status", "--porcelain=v1", "--ignored=matching", "-uall", "-z"],
+      ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
       repoDir
     );
 
     const files: string[] = [];
 
     for (const entry of stdout.split("\0")) {
-      if (entry.startsWith("!! ")) {
-        const rel = stripTrailingChar(entry.slice(3), "/");
+      const rel = stripTrailingChar(entry, "/");
 
-        if (rel !== "") {
-          files.push(rel);
-        }
+      if (rel !== "") {
+        files.push(rel);
       }
     }
 
@@ -406,11 +443,12 @@ export type PullResult =
   | { status: "up-to-date" }
   | { status: "skipped-dirty" }
   | { status: "skipped-no-upstream" }
+  | { status: "skipped-upstream-gone" }
+  | { status: "skipped-non-origin-upstream"; upstream: string }
   | { status: "skipped-diverged"; message: string }
   | { status: "failed"; message: string };
 
-const NON_FF_ERROR_RE =
-  /not possible to fast-forward|cannot fast-forward|diverg/iu;
+const NON_FF_ERROR_RE = /not possible to fast-forward|cannot fast-forward/iu;
 
 export const pullFastForward = async (repoDir: string) => {
   const status = await getRepoStatus(repoDir);
@@ -425,6 +463,17 @@ export const pullFastForward = async (repoDir: string) => {
 
   if (status.upstream === undefined || status.upstream === "") {
     return { status: "skipped-no-upstream" } satisfies PullResult;
+  }
+
+  if (!status.upstream.startsWith("origin/")) {
+    return {
+      status: "skipped-non-origin-upstream",
+      upstream: status.upstream,
+    } satisfies PullResult;
+  }
+
+  if (status.upstreamGone === true) {
+    return { status: "skipped-upstream-gone" } satisfies PullResult;
   }
 
   if (status.behind === 0) {
