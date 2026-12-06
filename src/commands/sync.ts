@@ -2,16 +2,14 @@ import type { Command } from "commander";
 
 import type { HomeRepoConfig, RepoEntry } from "../core/config.ts";
 import {
-  assertKnownAreas,
   getRepoRelativePath,
-  loadConfig,
+  MAX_CONCURRENCY,
   resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import {
   cloneRepo,
   fetchRepo,
-  getOriginUrl,
   isGitRepo,
   pullFastForward,
 } from "../core/git.ts";
@@ -19,16 +17,20 @@ import { syncGitignore } from "../core/gitignore.ts";
 import type { SkillSyncAction } from "../core/skills.ts";
 import { syncSkills } from "../core/skills.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
+import { redactGitUrl, resolveSafePath } from "../utils/paths.ts";
 import {
-  areGitUrlsEquivalent,
-  CONFIG_FILENAME,
-  findHomeRepoRoot,
-  redactGitUrl,
-  resolveSafePath,
-} from "../utils/paths.ts";
+  canonicalizeLocalGitSource,
+  collectRepeatableOption,
+  filterReposByArea,
+  loadHomeRepoContext,
+  parsePositiveIntOption,
+  resolveCommandCwd,
+  verifyRepoOrigin,
+} from "./shared.ts";
 
 export interface SyncOptions {
   pull?: boolean;
+  prune?: boolean;
   reposOnly?: boolean;
   docsOnly?: boolean;
   skillsOnly?: boolean;
@@ -71,7 +73,7 @@ export interface SyncSummary {
 
 const getDryRunDetail = (exists: boolean, pull: boolean, url: string) => {
   if (!exists) {
-    return url;
+    return redactGitUrl(url);
   }
 
   return pull ? "fetch + pull --ff-only" : "fetch --prune";
@@ -159,20 +161,24 @@ const syncSingleRepo = async (
 ) => {
   const relPath = getRepoRelativePath(config, repo);
   const targetDir = resolveSafePath(rootDir, relPath);
-  const exists = await isGitRepo(targetDir);
+
+  const [effectiveUrl, exists] = await Promise.all([
+    canonicalizeLocalGitSource(repo.url, rootDir),
+    isGitRepo(targetDir),
+  ]);
 
   if (dryRun) {
     return {
       relPath,
       action: exists ? "would-sync" : "would-clone",
-      detail: getDryRunDetail(exists, pull, repo.url),
+      detail: getDryRunDetail(exists, pull, effectiveUrl),
       name: repo.name,
     } satisfies RepoSyncOutcome;
   }
 
   try {
     if (!exists) {
-      await cloneRepo(repo.url, targetDir, repo.branch);
+      await cloneRepo(effectiveUrl, targetDir, repo.branch);
 
       return {
         relPath,
@@ -181,13 +187,13 @@ const syncSingleRepo = async (
       } satisfies RepoSyncOutcome;
     }
 
-    const originUrl = await getOriginUrl(targetDir);
+    const originCheck = await verifyRepoOrigin(targetDir, repo.url, rootDir);
 
-    if (originUrl === null || !areGitUrlsEquivalent(originUrl, repo.url)) {
+    if (!originCheck.ok) {
       return {
         relPath,
         action: "failed",
-        detail: `origin mismatch (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`,
+        detail: originCheck.detail,
         name: repo.name,
       } satisfies RepoSyncOutcome;
     }
@@ -218,8 +224,8 @@ const syncSingleRepo = async (
 const syncReposPhase = async (
   rootDir: string,
   config: HomeRepoConfig,
+  targetRepos: readonly RepoEntry[],
   options: {
-    areaFilter: ReadonlySet<string>;
     concurrency: number;
     dryRun: boolean;
     pull: boolean;
@@ -227,13 +233,6 @@ const syncReposPhase = async (
     quiet: boolean;
   }
 ) => {
-  const targetRepos =
-    options.areaFilter.size > 0
-      ? config.repos.filter(
-          (repo) => repo.area !== undefined && options.areaFilter.has(repo.area)
-        )
-      : config.repos;
-
   const outcomes = await mapWithConcurrency(
     targetRepos,
     options.concurrency,
@@ -298,12 +297,13 @@ const syncSkillsPhase = async (
   rootDir: string,
   config: HomeRepoConfig,
   dryRun: boolean,
+  prune: boolean,
   prefix: string,
   quiet: boolean
 ) => {
   const actions = await syncSkills(rootDir, config, {
     dryRun,
-    prune: true,
+    prune,
   });
 
   if (!quiet) {
@@ -321,18 +321,23 @@ const syncSkillsPhase = async (
 };
 
 export const runSync = async (options: SyncOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
+  const targetRepos = filterReposByArea(config, options.area);
 
-  if (rootDir === null) {
+  if (
+    options.concurrency !== undefined &&
+    (!Number.isSafeInteger(options.concurrency) ||
+      options.concurrency < 1 ||
+      options.concurrency > MAX_CONCURRENCY)
+  ) {
     throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
+      `--concurrency must be an integer between 1 and ${MAX_CONCURRENCY}`
     );
   }
 
-  const config = await loadConfig(rootDir);
-  assertKnownAreas(config, options.area ?? []);
   const dryRun = Boolean(options.dryRun);
   const pull = options.pull === true;
+  const prune = options.prune !== false;
   const quiet = options.json === true;
   const prefix = dryRun ? "[dry-run] " : "";
 
@@ -345,11 +350,8 @@ export const runSync = async (options: SyncOptions) => {
   const runDocs = hasScopeFlag ? Boolean(options.docsOnly) : true;
   const runSkills = hasScopeFlag ? Boolean(options.skillsOnly) : true;
 
-  const areaFilter = new Set(options.area);
-
   const repoOutcomes = runRepos
-    ? await syncReposPhase(rootDir, config, {
-        areaFilter,
+    ? await syncReposPhase(rootDir, config, targetRepos, {
         dryRun,
         prefix,
         pull,
@@ -363,7 +365,7 @@ export const runSync = async (options: SyncOptions) => {
     : { docsChanged: 0, gitignoreChanged: false };
 
   const skillsActions = runSkills
-    ? await syncSkillsPhase(rootDir, config, dryRun, prefix, quiet)
+    ? await syncSkillsPhase(rootDir, config, dryRun, prune, prefix, quiet)
     : [];
 
   const hasErrors = repoOutcomes.some((r) => r.action === "failed");
@@ -383,25 +385,24 @@ export const runSync = async (options: SyncOptions) => {
   return summary;
 };
 
-const collectAreaOption = (value: string, previous: string[]) => [
-  ...previous,
-  value,
-];
-
 export const registerSyncCommand = (program: Command) => {
   program
     .command("sync")
     .description(
-      "Clone/fetch child repos, update .gitignore, regenerate agent docs, and sync skills"
+      "Clone/fetch child repos, update .gitignore, regenerate agent docs, and sync/prune skills"
     )
     .option("--pull", "Also run git pull --ff-only on clean repositories")
+    .option(
+      "--no-prune",
+      "Keep stale home-repo managed skill links/copies in targets instead of pruning them"
+    )
     .option("--repos-only", "Only sync child repositories")
     .option("--docs-only", "Only update .gitignore and agent documentation")
     .option("--skills-only", "Only sync shared skills to configured targets")
     .option(
       "-a, --area <area>",
       "Limit repository sync to specific area(s) (repeatable; docs and skills still sync globally)",
-      collectAreaOption,
+      collectRepeatableOption,
       []
     )
     .option(
@@ -411,19 +412,14 @@ export const registerSyncCommand = (program: Command) => {
     .option("--json", "Output sync summary as JSON")
     .option(
       "-c, --concurrency <number>",
-      "Maximum concurrent git operations",
-      (val) => {
-        const parsed = Math.trunc(Number(val));
-
-        if (Number.isNaN(parsed) || parsed < 1) {
-          throw new Error("--concurrency must be a positive integer");
-        }
-
-        return parsed;
-      }
+      `Maximum concurrent git operations (1-${MAX_CONCURRENCY})`,
+      parsePositiveIntOption("--concurrency", MAX_CONCURRENCY)
     )
-    .action(async (opts: SyncOptions) => {
-      const summary = await runSync(opts);
+    .action(async (opts: SyncOptions, command: Command) => {
+      const summary = await runSync({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
 
       if (summary.hasErrors) {
         process.exitCode = 1;

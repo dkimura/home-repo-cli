@@ -250,7 +250,7 @@ const normalizeScpGitUrl = (trimmed: string) => {
     atIdx === -1 ? hostPart : hostPart.slice(atIdx + 1)
   ).toLowerCase();
 
-  if (host === "" || !/^[a-z0-9.-]+$/u.test(host)) {
+  if (host === "" || !/^[a-z0-9._-]+$/u.test(host)) {
     return null;
   }
 
@@ -270,6 +270,61 @@ const normalizeScpGitUrl = (trimmed: string) => {
   }
 
   return `remote:${host}/${cleanPath}`;
+};
+
+const isWindowsDrivePath = (value: string) => /^[a-zA-Z]:[/\\]/u.test(value);
+
+const isScpLikeGitSource = (trimmed: string) => {
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../") ||
+    isWindowsDrivePath(trimmed)
+  ) {
+    return false;
+  }
+
+  const colonIdx = trimmed.indexOf(":");
+
+  if (colonIdx <= 0) {
+    return false;
+  }
+
+  if (colonIdx === 1 && trimmed.length === 2) {
+    return false;
+  }
+
+  const beforeColon = trimmed.slice(0, colonIdx);
+
+  return !/[/\\]/u.test(beforeColon);
+};
+
+/**
+ * Check whether a git source string is a remote URL, SCP-style/insteadOf alias, or empty rather than a local filesystem path.
+ */
+export const isNonLocalGitSource = (rawUrl: string) =>
+  rawUrl === "" || rawUrl.includes("://") || isScpLikeGitSource(rawUrl);
+
+/**
+ * Check whether a git source string is a relative local filesystem path (not remote, SCP alias, or absolute).
+ */
+export const isRelativeLocalGitSource = (rawUrl: string) => {
+  if (isNonLocalGitSource(rawUrl)) {
+    return false;
+  }
+
+  return !isWindowsDrivePath(rawUrl) && !path.isAbsolute(rawUrl);
+};
+
+/**
+ * Resolve a relative local git repository source against baseDir; remote URLs, SCP-style aliases, and absolute paths are returned unchanged.
+ */
+export const resolveGitSourceUrl = (rawUrl: string, baseDir: string) => {
+  if (!isRelativeLocalGitSource(rawUrl)) {
+    return rawUrl;
+  }
+
+  return path.resolve(baseDir, rawUrl);
 };
 
 /**

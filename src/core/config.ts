@@ -20,7 +20,7 @@ export const DEFAULT_AGENTS_SKILLS_DIR = ".agents/skills";
 export const PROGRESSIVE_DISCLOSURE_THRESHOLD = 20;
 export const DEFAULT_CONCURRENCY = 4;
 
-const MAX_CONCURRENCY = 32;
+export const MAX_CONCURRENCY = 32;
 
 /**
  * Resolve default concurrency from HOME_REPO_CONCURRENCY or DEFAULT_CONCURRENCY.

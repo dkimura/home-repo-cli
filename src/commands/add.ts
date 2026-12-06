@@ -1,23 +1,33 @@
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
+import path from "node:path";
+
 import type { Command } from "commander";
 
 import type { RepoEntry } from "../core/config.ts";
 import {
   appendRepoToConfigFile,
   getRepoRelativePath,
-  loadConfig,
   validateCandidateRepoAddition,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
-import { cloneRepo, getOriginUrl, isGitRepo } from "../core/git.ts";
+import { cloneRepo, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import {
-  areGitUrlsEquivalent,
   CONFIG_FILENAME,
-  findHomeRepoRoot,
   inferRepoNameFromUrl,
+  isRelativeLocalGitSource,
   redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
+import {
+  assertExistingDirectory,
+  canonicalizeLocalGitSource,
+  loadHomeRepoContext,
+  resolveCommandCwd,
+  safeRealpath,
+  verifyRepoOrigin,
+} from "./shared.ts";
 
 export interface AddOptions {
   name?: string;
@@ -55,15 +65,18 @@ const buildRepoEntry = (name: string, url: string, options: AddOptions) => {
 };
 
 export const runAdd = async (url: string, options: AddOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
+  const effectiveCwd =
+    options.cwd === undefined
+      ? await safeRealpath(process.cwd())
+      : await assertExistingDirectory(options.cwd);
 
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
+  const [{ config, rootDir }, resolvedUrl] = await Promise.all([
+    loadHomeRepoContext(effectiveCwd),
+    isRelativeLocalGitSource(url)
+      ? canonicalizeLocalGitSource(url, effectiveCwd)
+      : Promise.resolve(url),
+  ]);
 
-  const config = await loadConfig(rootDir);
   const name = options.name ?? inferRepoNameFromUrl(url);
 
   if (config.repos.some((r) => r.name === name)) {
@@ -72,22 +85,29 @@ export const runAdd = async (url: string, options: AddOptions) => {
     );
   }
 
-  const entry = buildRepoEntry(name, url, options);
+  const entry = buildRepoEntry(name, resolvedUrl, options);
   const candidateConfig = validateCandidateRepoAddition(config, entry);
 
   const relPath = getRepoRelativePath(candidateConfig, entry);
   const targetDir = resolveSafePath(rootDir, relPath);
 
   if (options.sync) {
-    if (await isGitRepo(targetDir)) {
-      const existingOrigin = await getOriginUrl(targetDir);
+    await Promise.all([
+      access(path.join(rootDir, CONFIG_FILENAME), constants.W_OK),
+      syncGitignore(rootDir, candidateConfig, true),
+      planDocsChanges(rootDir, candidateConfig),
+    ]);
 
-      if (
-        existingOrigin === null ||
-        !areGitUrlsEquivalent(existingOrigin, entry.url)
-      ) {
+    if (await isGitRepo(targetDir)) {
+      const originCheck = await verifyRepoOrigin(
+        targetDir,
+        entry.url,
+        effectiveCwd
+      );
+
+      if (!originCheck.ok) {
         throw new Error(
-          `Existing repository at ${relPath} has origin "${existingOrigin === null ? "none" : redactGitUrl(existingOrigin)}" which does not match "${redactGitUrl(entry.url)}".`
+          `Existing repository at ${relPath} has origin "${originCheck.actualUrl === null ? "none" : redactGitUrl(originCheck.actualUrl)}" which does not match "${redactGitUrl(entry.url)}".`
         );
       }
 
@@ -99,7 +119,10 @@ export const runAdd = async (url: string, options: AddOptions) => {
   }
 
   const updatedConfig = await appendRepoToConfigFile(rootDir, entry);
-  console.log(`Added "${name}" (${url}) to ${CONFIG_FILENAME}`);
+
+  console.log(
+    `Added "${name}" (${redactGitUrl(resolvedUrl)}) to ${CONFIG_FILENAME}`
+  );
 
   if (!options.sync) {
     return;
@@ -135,7 +158,7 @@ export const registerAddCommand = (program: Command) => {
       "--no-sync",
       "Only update home-repo.yaml without cloning or regenerating docs"
     )
-    .action(async (url: string, opts: AddOptions) => {
-      await runAdd(url, opts);
+    .action(async (url: string, opts: AddOptions, command: Command) => {
+      await runAdd(url, { ...opts, cwd: await resolveCommandCwd(command) });
     });
 };

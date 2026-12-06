@@ -1,20 +1,20 @@
 import type { Command } from "commander";
 
 import {
-  assertKnownAreas,
   getRepoRelativePath,
-  loadConfig,
   resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
 import type { RepoGitStatus } from "../core/git.ts";
 import { getRepoStatus } from "../core/git.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
+import { resolveSafePath } from "../utils/paths.ts";
 import {
-  CONFIG_FILENAME,
-  findHomeRepoRoot,
-  resolveSafePath,
-} from "../utils/paths.ts";
+  collectRepeatableOption,
+  filterReposByArea,
+  loadHomeRepoContext,
+  resolveCommandCwd,
+} from "./shared.ts";
 
 export interface StatusOptions {
   json?: boolean;
@@ -64,6 +64,14 @@ const formatRepoState = (git: RepoGitStatus) => {
   return git.dirty ? "dirty" : "clean";
 };
 
+const formatBranch = (git: RepoGitStatus) => {
+  if (!git.exists || (git.error !== undefined && git.error !== "")) {
+    return "-";
+  }
+
+  return git.branch ?? "(detached)";
+};
+
 const formatSyncState = (git: RepoGitStatus) => {
   if (!git.exists) {
     return "-";
@@ -75,6 +83,10 @@ const formatSyncState = (git: RepoGitStatus) => {
 
   if (git.upstream === undefined || git.upstream === "") {
     return "no-upstream";
+  }
+
+  if (git.upstreamGone === true) {
+    return "gone";
   }
 
   if (git.ahead === 0 && git.behind === 0) {
@@ -95,25 +107,8 @@ const formatSyncState = (git: RepoGitStatus) => {
 };
 
 export const collectStatus = async (options: StatusOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
-  assertKnownAreas(config, options.area ?? []);
-
-  const areaFilter = new Set(options.area);
-
-  const filteredRepos =
-    areaFilter.size > 0
-      ? config.repos.filter(
-          (repo) => repo.area !== undefined && areaFilter.has(repo.area)
-        )
-      : config.repos;
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
+  const filteredRepos = filterReposByArea(config, options.area);
 
   let rows = await mapWithConcurrency(
     filteredRepos,
@@ -171,13 +166,26 @@ export const runStatus = async (options: StatusOptions) => {
         row.name,
         row.area,
         row.path,
-        row.git.exists ? (row.git.branch ?? "(detached)") : "-",
+        formatBranch(row.git),
         formatRepoState(row.git),
         formatSyncState(row.git),
       ])
     );
 
     console.log(table);
+
+    const erroredRows = report.repos.filter(
+      (row) => row.git.error !== undefined && row.git.error !== ""
+    );
+
+    if (erroredRows.length > 0) {
+      console.log("");
+      console.log("Errors:");
+
+      for (const row of erroredRows) {
+        console.log(`  - ${row.name}: ${row.git.error}`);
+      }
+    }
   }
 
   console.log("");
@@ -189,11 +197,6 @@ export const runStatus = async (options: StatusOptions) => {
   }
 };
 
-const collectAreaOption = (value: string, previous: string[]) => [
-  ...previous,
-  value,
-];
-
 export const registerStatusCommand = (program: Command) => {
   program
     .command("status")
@@ -202,11 +205,11 @@ export const registerStatusCommand = (program: Command) => {
     .option(
       "-a, --area <area>",
       "Filter repositories by area (repeatable)",
-      collectAreaOption,
+      collectRepeatableOption,
       []
     )
     .option("--dirty-only", "Show only repositories with uncommitted changes")
-    .action(async (opts: StatusOptions) => {
-      await runStatus(opts);
+    .action(async (opts: StatusOptions, command: Command) => {
+      await runStatus({ ...opts, cwd: await resolveCommandCwd(command) });
     });
 };
