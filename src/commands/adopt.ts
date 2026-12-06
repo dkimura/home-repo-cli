@@ -315,6 +315,14 @@ const scanGitReposUnder = async (
   return found.toSorted((a, b) => a.localeCompare(b));
 };
 
+const inferImportRepoName = (originUrl: string, sourcePath: string) => {
+  try {
+    return inferRepoNameFromUrl(originUrl);
+  } catch {
+    return path.basename(sourcePath);
+  }
+};
+
 const classifyExternalRepos = (
   inspected: readonly { originUrl: string | null; sourcePath: string }[],
   config: HomeRepoConfig,
@@ -335,7 +343,7 @@ const classifyExternalRepos = (
         url: "",
       });
     } else {
-      const name = inferRepoNameFromUrl(row.originUrl);
+      const name = inferImportRepoName(row.originUrl, row.sourcePath);
       const normalizedOrigin = normalizeGitUrl(row.originUrl);
 
       if (existingUrls.has(normalizedOrigin)) {
