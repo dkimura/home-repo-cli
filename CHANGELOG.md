@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/dkimura/home-repo-cli/compare/v0.3.0...v0.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deps:** update dependency commander to v15 ([#22](https://github.com/dkimura/home-repo-cli/issues/22)) ([6766297](https://github.com/dkimura/home-repo-cli/commit/67662975c9d93adf961f696f135069157be71b4a))
+* **deps:** update dependency zod to v4 ([#23](https://github.com/dkimura/home-repo-cli/issues/23)) ([ad544a2](https://github.com/dkimura/home-repo-cli/commit/ad544a2996ffba3019f40080ddbdb6490467ae65))
+
 ## [0.3.0](https://github.com/dkimura/home-repo-cli/compare/v0.2.0...v0.3.0) (2026-12-05)
 
 
