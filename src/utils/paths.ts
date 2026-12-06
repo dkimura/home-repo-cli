@@ -62,13 +62,16 @@ export const isSafeRelativePath = (relativePath: string) => {
   return true;
 };
 
+const isRelativeInsideBoundary = (rel: string) =>
+  rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+
 /**
  * Check whether candidate is the same path as or inside boundaryDir.
  */
 export const isInsideOrSameDir = (candidate: string, boundaryDir: string) => {
   const rel = path.relative(boundaryDir, candidate);
 
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || isRelativeInsideBoundary(rel);
 };
 
 /**
@@ -83,7 +86,7 @@ export const resolveSafePath = (baseDir: string, relativePath: string) => {
   const resolvedTarget = path.resolve(resolvedBase, relativePath);
   const rel = path.relative(resolvedBase, resolvedTarget);
 
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === "" || !isRelativeInsideBoundary(rel)) {
     throw new Error(
       `Path "${relativePath}" escapes base directory "${baseDir}"`
     );
@@ -131,17 +134,38 @@ export const findHomeRepoRoot = async (startDir: string = process.cwd()) => {
   return checks.find((dir): dir is string => dir !== null) ?? null;
 };
 
+const extractRepoPathForName = (rawUrl: string) => {
+  const trimmed = rawUrl.trim();
+
+  if (trimmed.includes("://")) {
+    try {
+      const parsed = new URL(trimmed);
+
+      return parsed.protocol === "file:"
+        ? fileURLToPath(parsed)
+        : parsed.pathname;
+    } catch {
+      return trimmed;
+    }
+  }
+
+  return trimmed;
+};
+
 /**
  * Infer a repository name from a git URL or local path.
  */
 export const inferRepoNameFromUrl = (url: string) => {
-  const trimmed = stripTrailingChar(url.trim(), "/");
+  const extracted = extractRepoPathForName(url);
+  const trimmed = stripTrailingChar(extracted, "/");
   const withoutGit = trimmed.endsWith(".git") ? trimmed.slice(0, -4) : trimmed;
-  const parts = withoutGit.split(/[/:]/u).filter(Boolean);
+  const parts = withoutGit.split(/[/:\\]/u).filter(Boolean);
   const last = parts.at(-1);
 
   if (last === undefined || last === "") {
-    throw new Error(`Could not infer repository name from URL: "${url}"`);
+    throw new Error(
+      `Could not infer repository name from URL: "${redactGitUrl(url)}"`
+    );
   }
 
   return last;
@@ -281,6 +305,33 @@ export const normalizeGitUrl = (rawUrl: string) => {
 export const areGitUrlsEquivalent = (urlA: string, urlB: string) =>
   normalizeGitUrl(urlA) === normalizeGitUrl(urlB);
 
+const fallbackRedactSchemeUrl = (trimmed: string) => {
+  const schemeSepIdx = trimmed.indexOf("://");
+
+  if (schemeSepIdx === -1) {
+    return trimmed;
+  }
+
+  const authorityStart = schemeSepIdx + 3;
+  const afterScheme = trimmed.slice(authorityStart);
+  const delimOffset = afterScheme.search(/[/?#\s]/u);
+
+  const authorityEnd =
+    delimOffset === -1 ? trimmed.length : authorityStart + delimOffset;
+
+  const authority = trimmed.slice(authorityStart, authorityEnd);
+  const lastAtIdx = authority.lastIndexOf("@");
+
+  const safeAuthority =
+    lastAtIdx === -1 ? authority : authority.slice(lastAtIdx + 1);
+
+  const rest = trimmed.slice(authorityEnd);
+  const queryOrHashIdx = rest.search(/[?#]/u);
+  const safeRest = queryOrHashIdx === -1 ? rest : rest.slice(0, queryOrHashIdx);
+
+  return `${trimmed.slice(0, authorityStart)}${safeAuthority}${safeRest}`;
+};
+
 /**
  * Strip embedded credentials, query parameters, and fragments from a git URL for safe logging.
  */
@@ -295,7 +346,7 @@ export const redactGitUrl = (rawUrl: string) => {
     const parsed = new URL(trimmed);
 
     if (!DEFAULT_PROTOCOL_PORTS.has(parsed.protocol)) {
-      return trimmed;
+      return fallbackRedactSchemeUrl(trimmed);
     }
 
     parsed.username = "";
@@ -305,6 +356,6 @@ export const redactGitUrl = (rawUrl: string) => {
 
     return parsed.toString();
   } catch {
-    return trimmed;
+    return fallbackRedactSchemeUrl(trimmed);
   }
 };

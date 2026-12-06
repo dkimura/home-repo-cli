@@ -13,7 +13,11 @@ import path from "node:path";
 
 import { parseConfig } from "./config.ts";
 import { applyDocsChanges, planDocsChanges } from "./docs.ts";
-import { renderGitignoreBlock, updateGitignoreContent } from "./gitignore.ts";
+import {
+  renderGitignoreBlock,
+  syncGitignore,
+  updateGitignoreContent,
+} from "./gitignore.ts";
 
 describe("gitignore management", () => {
   test("appends managed block and updates idempotently without touching custom lines", () => {
@@ -200,6 +204,229 @@ describe("docs generation & progressive disclosure", () => {
       expect(await readFile(manualPath, "utf-8")).toBe(
         "# Billing Architecture\n\nHand-written notes.\n"
       );
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("normalizes ./ prefixes in .gitignore, handles CRLF and fenced code markers, sanitizes descriptions, and supports claude mirror", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-docs-edge-")
+    );
+
+    try {
+      const config = parseConfig({
+        claude: "mirror",
+        reposDir: "./repos",
+        skills: {
+          mode: "symlink",
+          targets: ["./.claude/skills", ".agents/skills"],
+        },
+        repos: {
+          app: {
+            description:
+              "Line one\n<!-- home-repo:other-repos:end --> line two",
+            url: "https://example.com/app.git",
+          },
+        },
+      });
+
+      const gitignore = await syncGitignore(tmpDir, config);
+      expect(gitignore.changed).toBe(true);
+
+      const ignoreText = await readFile(
+        path.join(tmpDir, ".gitignore"),
+        "utf-8"
+      );
+
+      expect(ignoreText).toContain("repos/\n");
+      expect(ignoreText).not.toContain("./repos/");
+      expect(ignoreText).toContain(".claude/skills/\n");
+      expect(ignoreText).not.toContain("./.claude/skills/");
+
+      const agentsPath = path.join(tmpDir, "AGENTS.md");
+
+      await writeFile(
+        agentsPath,
+        ["# Notes", "", "Manual CRLF instructions.", ""].join("\r\n"),
+        "utf-8"
+      );
+
+      const plan = await planDocsChanges(tmpDir, config);
+      await applyDocsChanges(plan);
+
+      const agentsAfter = await readFile(agentsPath, "utf-8");
+      expect(agentsAfter).toContain(
+        "Line one home-repo:other-repos:end line two"
+      );
+      expect(agentsAfter).not.toContain("\r\n\r\r\n");
+
+      const claudeAfter = await readFile(
+        path.join(tmpDir, "CLAUDE.md"),
+        "utf-8"
+      );
+
+      expect(claudeAfter).toContain("## Other Repos");
+      expect(claudeAfter).toContain("**app**");
+
+      const secondPlan = await planDocsChanges(tmpDir, config);
+      expect(secondPlan.every((change) => change.action === "unchanged")).toBe(
+        true
+      );
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("propagates non-ENOENT error in planClaudeSymlinkChange instead of replacing CLAUDE.md", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-claude-dir-")
+    );
+
+    try {
+      const claudeDir = path.join(tmpDir, "CLAUDE.md");
+      await mkdir(claudeDir, { recursive: true });
+
+      const config = parseConfig({ claude: "symlink" });
+      let errMsg = "";
+
+      try {
+        await planDocsChanges(tmpDir, config);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(errMsg).toContain("EISDIR");
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test("preserves UTF-8 BOM and mixed line endings, rejects ambiguous prose+fenced markers safely, updates blocks after list fences, and recreates case-renamed area docs", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-docs-markers-")
+    );
+
+    try {
+      const config = parseConfig({
+        claude: false,
+        repos: { app: "https://example.com/app.git" },
+      });
+
+      const agentsPath = path.join(tmpDir, "AGENTS.md");
+
+      const bomDoc =
+        "\uFEFF<!-- home-repo:other-repos:start -->\nold\n<!-- home-repo:other-repos:end -->\n";
+
+      await writeFile(agentsPath, bomDoc, "utf-8");
+
+      const bomPlan = await planDocsChanges(tmpDir, config);
+      await applyDocsChanges(bomPlan);
+
+      const afterBom = await readFile(agentsPath, "utf-8");
+      expect(
+        afterBom.startsWith("\uFEFF<!-- home-repo:other-repos:start -->")
+      ).toBe(true);
+      expect(afterBom).toContain("**app**");
+      expect(afterBom).not.toContain("\nold\n");
+
+      const ambiguousDoc = [
+        "# Guide",
+        "",
+        "Do not edit `<!-- home-repo:other-repos:start -->`.",
+        "",
+        "```markdown",
+        "<!-- home-repo:other-repos:start -->",
+        "<!-- home-repo:other-repos:end -->",
+        "```",
+        "",
+      ].join("\n");
+
+      await writeFile(agentsPath, ambiguousDoc, "utf-8");
+      let ambiguousErr = "";
+
+      try {
+        await planDocsChanges(tmpDir, config);
+      } catch (error) {
+        ambiguousErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(ambiguousErr).toContain("Malformed agent doc markers");
+
+      const listFenceWithManagedBlock = [
+        "# Guide",
+        "",
+        "- ```sh",
+        "  echo hi",
+        "  ```",
+        "",
+        "<!-- home-repo:other-repos:start -->",
+        "## Other Repos",
+        "",
+        "- **stale-repo**: `repos/stale-repo`",
+        "<!-- home-repo:other-repos:end -->",
+        "",
+      ].join("\n");
+
+      await writeFile(agentsPath, listFenceWithManagedBlock, "utf-8");
+
+      const firstPlan = await planDocsChanges(tmpDir, config);
+      await applyDocsChanges(firstPlan);
+
+      const afterFirst = await readFile(agentsPath, "utf-8");
+      expect(afterFirst).not.toContain("stale-repo");
+      expect(afterFirst).toContain("**app**");
+
+      const secondPlan = await planDocsChanges(tmpDir, config);
+      expect(secondPlan.every((change) => change.action === "unchanged")).toBe(
+        true
+      );
+
+      const mixedDoc =
+        "# Title\r\n\nParagraph with LF\n\r\n<!-- home-repo:other-repos:start -->\r\nold\r\n<!-- home-repo:other-repos:end -->\r\nFooter\n";
+
+      await writeFile(agentsPath, mixedDoc, "utf-8");
+      const mixedPlan = await planDocsChanges(tmpDir, config);
+      await applyDocsChanges(mixedPlan);
+
+      const afterMixed = await readFile(agentsPath, "utf-8");
+      expect(
+        afterMixed.startsWith("# Title\r\n\nParagraph with LF\n\r\n")
+      ).toBe(true);
+      expect(afterMixed.endsWith("\r\nFooter\n")).toBe(true);
+
+      const manyRepos = Object.fromEntries(
+        Array.from({ length: 21 }, (_, idx) => [
+          `svc-${idx + 1}`,
+          { area: "backend", url: `https://example.com/svc-${idx + 1}.git` },
+        ])
+      );
+
+      const areaConfig = parseConfig({ claude: false, repos: manyRepos });
+      const initAreaPlan = await planDocsChanges(tmpDir, areaConfig);
+      await applyDocsChanges(initAreaPlan);
+
+      const generatedContent = await readFile(
+        path.join(tmpDir, "docs/areas/backend.md"),
+        "utf-8"
+      );
+
+      await rm(path.join(tmpDir, "docs/areas/backend.md"));
+      await writeFile(
+        path.join(tmpDir, "docs/areas/Backend.MD"),
+        generatedContent,
+        "utf-8"
+      );
+
+      const renamePlan = await planDocsChanges(tmpDir, areaConfig);
+      await applyDocsChanges(renamePlan);
+
+      const finalContent = await readFile(
+        path.join(tmpDir, "docs/areas/backend.md"),
+        "utf-8"
+      );
+
+      expect(finalContent).toBe(generatedContent);
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }

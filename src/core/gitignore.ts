@@ -1,24 +1,16 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import {
-  stripLeadingChar,
-  stripTrailingChar,
-  toPosixPath,
-} from "../utils/paths.ts";
+import { readFileIfExists } from "../utils/fs.ts";
+import { replaceMarkedBlock } from "../utils/markers.ts";
+import { normalizeRelativePosixPath } from "../utils/paths.ts";
 import type { HomeRepoConfig } from "./config.ts";
 
 export const GITIGNORE_START_MARKER = "# home-repo:start";
 export const GITIGNORE_END_MARKER = "# home-repo:end";
 
-const normalizeDirPattern = (dir: string) => {
-  const posix = stripTrailingChar(stripLeadingChar(toPosixPath(dir), "/"), "/");
-
-  return `${posix}/`;
-};
-
-const countMarkerOccurrences = (text: string, marker: string) =>
-  text.split(marker).length - 1;
+const normalizeDirPattern = (dir: string) =>
+  `${normalizeRelativePosixPath(dir)}/`;
 
 export const renderGitignoreBlock = (config: HomeRepoConfig) => {
   const patterns = [normalizeDirPattern(config.reposDir)];
@@ -35,35 +27,13 @@ export const renderGitignoreBlock = (config: HomeRepoConfig) => {
 export const updateGitignoreContent = (
   existing: string | null,
   block: string
-) => {
-  if (existing === null || existing.trim() === "") {
-    return `${block}\n`;
-  }
-
-  const startCount = countMarkerOccurrences(existing, GITIGNORE_START_MARKER);
-  const endCount = countMarkerOccurrences(existing, GITIGNORE_END_MARKER);
-
-  if (startCount === 0 && endCount === 0) {
-    const trimmedEnd = stripTrailingChar(existing, "\n");
-
-    return `${trimmedEnd}\n\n${block}\n`;
-  }
-
-  const startIdx = existing.indexOf(GITIGNORE_START_MARKER);
-  const endIdx = existing.indexOf(GITIGNORE_END_MARKER);
-
-  if (startCount !== 1 || endCount !== 1 || endIdx <= startIdx) {
-    throw new Error(
-      `Malformed .gitignore markers: expected exactly one "${GITIGNORE_START_MARKER}" before "${GITIGNORE_END_MARKER}".`
-    );
-  }
-
-  const before = existing.slice(0, startIdx);
-  const after = existing.slice(endIdx + GITIGNORE_END_MARKER.length);
-  const merged = `${before}${block}${after}`;
-
-  return merged.endsWith("\n") ? merged : `${merged}\n`;
-};
+) =>
+  replaceMarkedBlock(existing, {
+    block,
+    endMarker: GITIGNORE_END_MARKER,
+    errorLabel: ".gitignore",
+    startMarker: GITIGNORE_START_MARKER,
+  });
 
 export interface GitignoreSyncResult {
   filePath: string;
@@ -77,14 +47,7 @@ export const syncGitignore = async (
   dryRun = false
 ) => {
   const filePath = path.join(rootDir, ".gitignore");
-  let existing: string | null = null;
-
-  try {
-    existing = await readFile(filePath, "utf-8");
-  } catch {
-    existing = null;
-  }
-
+  const existing = await readFileIfExists(filePath);
   const block = renderGitignoreBlock(config);
   const nextContent = updateGitignoreContent(existing, block);
   const changed = existing !== nextContent;
