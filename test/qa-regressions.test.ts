@@ -265,7 +265,7 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
       await symlink(ghqDir, symlinkedGhq);
       const realHomeDir = await realpath(homeDir);
 
-      const results = await runImport({
+      const report = await runImport({
         apply: true,
         clone: true,
         cwd: realHomeDir,
@@ -273,15 +273,16 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
         maxDepth: 4,
       });
 
-      expect(results.some((r) => r.name === "my-home")).toBe(false);
-      expect(results.some((r) => r.status === "name-conflict")).toBe(true);
-      expect(results.find((r) => r.name === "missing")?.status).toBe("failed");
+      expect(report.hasErrors).toBe(true);
+      expect(report.items.some((r) => r.name === "my-home")).toBe(false);
+      expect(report.items.some((r) => r.status === "name-conflict")).toBe(true);
+      expect(report.items.find((r) => r.name === "missing")?.status).toBe(
+        "failed"
+      );
       expect(
-        results.find((r) => r.name === "utils" && r.status === "imported")
+        report.items.find((r) => r.name === "utils" && r.status === "imported")
       ).toBeDefined();
       expect(await runDocsGenerate({ check: true, cwd: homeDir })).toBe(true);
-
-      process.exitCode = 0;
     } finally {
       await rm(sandbox, { force: true, recursive: true });
     }

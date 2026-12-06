@@ -19,7 +19,8 @@ export const createProgram = () => {
   program
     .name("home-repo")
     .description("Declarative CLI for managing a sandbox-friendly Home Repo")
-    .version(pkg.version);
+    .version(pkg.version)
+    .option("-C, --cwd <dir>", "Run as if started in <dir>");
 
   registerInitCommand(program);
   registerAddCommand(program);

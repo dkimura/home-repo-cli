@@ -170,6 +170,14 @@ const forceKillProcessGroupIfAlive = (child: ReturnType<typeof spawn>) => {
   }
 };
 
+const stripRecordNewline = (output: string) => {
+  if (process.platform === "win32" && output.endsWith("\r\n")) {
+    return output.slice(0, -2);
+  }
+
+  return output.endsWith("\n") ? output.slice(0, -1) : output;
+};
+
 export const runGit = async (
   args: string[],
   cwd?: string,
@@ -248,7 +256,7 @@ export const runGit = async (
 
   return {
     stderr: stderr.trimEnd(),
-    stdout: stdout.trimEnd(),
+    stdout: stripRecordNewline(stdout),
   } satisfies GitCommandResult;
 };
 
@@ -285,7 +293,7 @@ export const cloneRepo = async (
   }
 
   args.push("--", url, targetDir);
-  await runGit(args);
+  await runGit(args, path.dirname(targetDir));
 };
 
 export const fetchRepo = async (repoDir: string) => {
@@ -295,9 +303,8 @@ export const fetchRepo = async (repoDir: string) => {
 export const getOriginUrl = async (repoDir: string) => {
   try {
     const { stdout } = await runGit(["remote", "get-url", "origin"], repoDir);
-    const trimmed = stdout.trim();
 
-    return trimmed.length > 0 ? trimmed : null;
+    return stdout.length > 0 ? stdout : null;
   } catch {
     return null;
   }
@@ -361,8 +368,42 @@ export const checkLocalOnlyWork = async (repoDir: string) => {
   }
 };
 
+export interface UnpushedCommitsCheck {
+  hasUnpushedCommits: boolean;
+  error?: string;
+}
+
+export const checkUnpushedCommits = async (repoDir: string) => {
+  if (!(await isGitRepo(repoDir))) {
+    return {
+      hasUnpushedCommits: false,
+    } satisfies UnpushedCommitsCheck;
+  }
+
+  try {
+    const [branchesLog, headLog] = await Promise.all([
+      runGit(
+        ["log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"],
+        repoDir
+      ),
+      runRevListHeadSafe(repoDir),
+    ]);
+
+    return {
+      hasUnpushedCommits:
+        branchesLog.stdout.trim().length > 0 ||
+        headLog.stdout.trim().length > 0,
+    } satisfies UnpushedCommitsCheck;
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      hasUnpushedCommits: false,
+    } satisfies UnpushedCommitsCheck;
+  }
+};
+
 export const hasUnpushedCommits = async (repoDir: string) => {
-  const check = await checkLocalOnlyWork(repoDir);
+  const check = await checkUnpushedCommits(repoDir);
 
   return check.hasUnpushedCommits || check.error !== undefined;
 };

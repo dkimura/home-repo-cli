@@ -2,27 +2,26 @@ import type { Command } from "commander";
 
 import type { HomeRepoConfig, RepoEntry } from "../core/config.ts";
 import {
-  assertKnownAreas,
   getRepoRelativePath,
-  loadConfig,
   resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
+import type { UnpushedCommitsCheck } from "../core/git.ts";
 import {
+  checkUnpushedCommits,
   fetchRepo,
-  getOriginUrl,
   getRepoStatus,
-  hasUnpushedCommits,
   isGitRepo,
 } from "../core/git.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
+import { resolveSafePath } from "../utils/paths.ts";
 import {
-  areGitUrlsEquivalent,
-  CONFIG_FILENAME,
-  findHomeRepoRoot,
-  redactGitUrl,
-  resolveSafePath,
-} from "../utils/paths.ts";
+  collectRepeatableOption,
+  filterReposByArea,
+  loadHomeRepoContext,
+  resolveCommandCwd,
+  verifyRepoOrigin,
+} from "./shared.ts";
 
 export type PreflightSeverity = "ok" | "warn" | "error";
 
@@ -51,13 +50,17 @@ export interface PreflightReport {
 const collectRepoStatusFindings = (
   repo: RepoEntry,
   status: Awaited<ReturnType<typeof getRepoStatus>>,
-  unpushed: boolean
+  unpushed: UnpushedCommitsCheck
 ) => {
   const errors: string[] = [];
   const warnings: string[] = [];
 
   if (status.error !== undefined && status.error !== "") {
     errors.push(`git status error: ${status.error}`);
+  }
+
+  if (unpushed.error !== undefined && unpushed.error !== "") {
+    errors.push(`git unpushed check error: ${unpushed.error}`);
   }
 
   if (status.dirty) {
@@ -78,7 +81,7 @@ const collectRepoStatusFindings = (
     );
   }
 
-  if (status.ahead > 0 || unpushed) {
+  if (status.ahead > 0 || unpushed.hasUnpushedCommits) {
     warnings.push(
       status.ahead > 0
         ? `ahead of remote by ${status.ahead} commit(s)`
@@ -117,18 +120,13 @@ const checkSingleRepo = async (
   }
 
   const preErrors: string[] = [];
-  const originUrl = await getOriginUrl(absPath);
+  const originCheck = await verifyRepoOrigin(absPath, repo.url, rootDir);
 
-  const hasOriginMismatch =
-    originUrl === null || !areGitUrlsEquivalent(originUrl, repo.url);
-
-  if (hasOriginMismatch) {
-    preErrors.push(
-      `origin mismatch (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`
-    );
+  if (!originCheck.ok) {
+    preErrors.push(originCheck.detail);
   }
 
-  if (shouldFetch && !hasOriginMismatch) {
+  if (shouldFetch && originCheck.ok) {
     try {
       await fetchRepo(absPath);
     } catch (error) {
@@ -140,7 +138,7 @@ const checkSingleRepo = async (
 
   const [status, unpushed] = await Promise.all([
     getRepoStatus(absPath),
-    hasUnpushedCommits(absPath),
+    checkUnpushedCommits(absPath),
   ]);
 
   const findings = collectRepoStatusFindings(repo, status, unpushed);
@@ -171,49 +169,41 @@ const checkSingleRepo = async (
 };
 
 const checkDocsPreflight = async (rootDir: string, config: HomeRepoConfig) => {
-  const docChanges = await planDocsChanges(rootDir, config);
-  const pending: string[] = [];
+  try {
+    const docChanges = await planDocsChanges(rootDir, config);
+    const pending: string[] = [];
 
-  for (const change of docChanges) {
-    if (change.action !== "unchanged") {
-      pending.push(`${change.relativePath} (${change.action})`);
+    for (const change of docChanges) {
+      if (change.action !== "unchanged") {
+        pending.push(`${change.relativePath} (${change.action})`);
+      }
     }
-  }
 
-  if (pending.length > 0) {
+    if (pending.length > 0) {
+      return {
+        reasons: [`docs out of date: ${pending.join(", ")}`],
+        severity: "error",
+        target: "docs",
+      } satisfies PreflightCheck;
+    }
+
     return {
-      reasons: [`docs out of date: ${pending.join(", ")}`],
+      reasons: ["docs are up to date"],
+      severity: "ok",
+      target: "docs",
+    } satisfies PreflightCheck;
+  } catch (error) {
+    return {
+      reasons: [error instanceof Error ? error.message : String(error)],
       severity: "error",
       target: "docs",
     } satisfies PreflightCheck;
   }
-
-  return {
-    reasons: ["docs are up to date"],
-    severity: "ok",
-    target: "docs",
-  } satisfies PreflightCheck;
 };
 
 export const collectPreflightReport = async (options: PreflightOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
-  assertKnownAreas(config, options.area ?? []);
-  const areaFilter = new Set(options.area);
-
-  const targetRepos =
-    areaFilter.size > 0
-      ? config.repos.filter(
-          (repo) => repo.area !== undefined && areaFilter.has(repo.area)
-        )
-      : config.repos;
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
+  const targetRepos = filterReposByArea(config, options.area);
 
   const [repoChecks, docsCheck] = await Promise.all([
     mapWithConcurrency(
@@ -258,11 +248,6 @@ export const runPreflight = async (options: PreflightOptions) => {
   return report.ok;
 };
 
-const collectOptionValues = (value: string, previous: string[]) => [
-  ...previous,
-  value,
-];
-
 export const registerPreflightCommand = (program: Command) => {
   program
     .command("preflight")
@@ -277,12 +262,15 @@ export const registerPreflightCommand = (program: Command) => {
     .option(
       "-a, --area <area>",
       "Filter git checks to specific area(s) (repeatable)",
-      collectOptionValues,
+      collectRepeatableOption,
       []
     )
     .option("--json", "Output preflight report as JSON")
-    .action(async (opts: PreflightOptions) => {
-      const ok = await runPreflight(opts);
+    .action(async (opts: PreflightOptions, command: Command) => {
+      const ok = await runPreflight({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
 
       if (!ok) {
         process.exitCode = 1;

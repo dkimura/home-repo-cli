@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 
-import { DEFAULT_SKILLS_SOURCE_DIR, loadConfig } from "../core/config.ts";
+import { DEFAULT_SKILLS_SOURCE_DIR } from "../core/config.ts";
 import type { ImportSkillsReport } from "../core/skills-import.ts";
 import { importSkillsFromRepos } from "../core/skills-import.ts";
 import {
@@ -8,7 +8,11 @@ import {
   syncSkills,
   validateSkills,
 } from "../core/skills.ts";
-import { CONFIG_FILENAME, findHomeRepoRoot } from "../utils/paths.ts";
+import {
+  collectRepeatableOption,
+  loadHomeRepoContext,
+  resolveCommandCwd,
+} from "./shared.ts";
 
 export interface SkillsListOptions {
   json?: boolean;
@@ -36,15 +40,7 @@ export interface SkillsImportOptions {
 }
 
 export const runSkillsList = async (options: SkillsListOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
   const items = await listSkillsWithStatus(rootDir, config);
 
   if (options.json === true) {
@@ -73,15 +69,7 @@ export const runSkillsList = async (options: SkillsListOptions) => {
 };
 
 export const runSkillsSync = async (options: SkillsSyncOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
 
   const actions = await syncSkills(rootDir, config, {
     dryRun: options.dryRun,
@@ -124,15 +112,7 @@ export const runSkillsSync = async (options: SkillsSyncOptions) => {
 };
 
 export const runSkillsValidate = async (options: SkillsValidateOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
   const { issues, skills } = await validateSkills(rootDir, config);
   const ok = issues.length === 0;
 
@@ -250,15 +230,7 @@ const printSkillsImportReport = (report: ImportSkillsReport, json = false) => {
 };
 
 export const runSkillsImport = async (options: SkillsImportOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
 
   const report = await importSkillsFromRepos(rootDir, config, {
     apply: options.apply,
@@ -271,11 +243,6 @@ export const runSkillsImport = async (options: SkillsImportOptions) => {
   return report;
 };
 
-const collectOptionValues = (value: string, previous: string[]) => [
-  ...previous,
-  value,
-];
-
 export const registerSkillsCommand = (program: Command) => {
   const skills = program
     .command("skills")
@@ -285,8 +252,8 @@ export const registerSkillsCommand = (program: Command) => {
     .command("list")
     .description("List shared skills and their target sync status")
     .option("--json", "Output as JSON")
-    .action(async (opts: SkillsListOptions) => {
-      await runSkillsList(opts);
+    .action(async (opts: SkillsListOptions, command: Command) => {
+      await runSkillsList({ ...opts, cwd: await resolveCommandCwd(command) });
     });
 
   skills
@@ -295,16 +262,19 @@ export const registerSkillsCommand = (program: Command) => {
     .option("--prune", "Remove stale home-repo managed links/copies in targets")
     .option("--dry-run", "Preview changes without modifying files")
     .option("--json", "Output sync actions as JSON")
-    .action(async (opts: SkillsSyncOptions) => {
-      await runSkillsSync(opts);
+    .action(async (opts: SkillsSyncOptions, command: Command) => {
+      await runSkillsSync({ ...opts, cwd: await resolveCommandCwd(command) });
     });
 
   skills
     .command("validate")
     .description("Validate SKILL.md presence, frontmatter, and unique names")
     .option("--json", "Output validation result as JSON")
-    .action(async (opts: SkillsValidateOptions) => {
-      const ok = await runSkillsValidate(opts);
+    .action(async (opts: SkillsValidateOptions, command: Command) => {
+      const ok = await runSkillsValidate({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
 
       if (!ok) {
         process.exitCode = 1;
@@ -323,18 +293,21 @@ export const registerSkillsCommand = (program: Command) => {
     .option(
       "--repo <name>",
       "Limit scan to specific registered repository(ies) (repeatable)",
-      collectOptionValues,
+      collectRepeatableOption,
       []
     )
     .option(
       "--skill <name>",
       "Filter discovered skills by directory name or frontmatter name (repeatable)",
-      collectOptionValues,
+      collectRepeatableOption,
       []
     )
     .option("--json", "Output import report as JSON")
-    .action(async (opts: SkillsImportOptions) => {
-      const report = await runSkillsImport(opts);
+    .action(async (opts: SkillsImportOptions, command: Command) => {
+      const report = await runSkillsImport({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
 
       if (report.hasErrors) {
         process.exitCode = 1;

@@ -1,23 +1,34 @@
 import type { Dirent } from "node:fs";
-import { lstat, readdir, stat } from "node:fs/promises";
+import { lstat, readdir, readlink, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Command } from "commander";
 
 import type { HomeRepoConfig } from "../core/config.ts";
-import { getRepoRelativePath, loadConfig } from "../core/config.ts";
-import { planDocsChanges } from "../core/docs.ts";
-import { getOriginUrl, isGitAvailable, isGitRepo } from "../core/git.ts";
-import { syncGitignore } from "../core/gitignore.ts";
-import { validateSkills } from "../core/skills.ts";
 import {
-  areGitUrlsEquivalent,
+  DEFAULT_PRIMARY_AGENT_DOC,
+  getRepoRelativePath,
+  loadConfig,
+  resolveDefaultConcurrency,
+} from "../core/config.ts";
+import { planDocsChanges } from "../core/docs.ts";
+import { isGitAvailable, isGitRepo } from "../core/git.ts";
+import { syncGitignore } from "../core/gitignore.ts";
+import { listSkillsWithStatus, validateSkills } from "../core/skills.ts";
+import { mapWithConcurrency } from "../utils/concurrency.ts";
+import { enoentErrorSchema } from "../utils/fs.ts";
+import {
   CONFIG_FILENAME,
   findHomeRepoRoot,
-  redactGitUrl,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
+import {
+  assertExistingDirectory,
+  resolveCommandCwd,
+  safeRealpath,
+  verifyRepoOrigin,
+} from "./shared.ts";
 
 export type DoctorSeverity = "ok" | "warn" | "error";
 
@@ -42,10 +53,14 @@ const findBrokenSymlinks = async (dirPath: string) => {
 
   try {
     entries = await readdir(dirPath, { withFileTypes: true });
-  } catch {
-    const empty: string[] = [];
+  } catch (error) {
+    if (enoentErrorSchema.safeParse(error).success) {
+      const empty: string[] = [];
 
-    return empty;
+      return empty;
+    }
+
+    throw error;
   }
 
   const checks = await Promise.all(
@@ -71,20 +86,44 @@ const findBrokenSymlinks = async (dirPath: string) => {
   return checks.filter((name): name is string => name !== null);
 };
 
-const checkMissingRepos = async (rootDir: string, config: HomeRepoConfig) => {
-  const results = await Promise.all(
-    config.repos.map(async (repo) => {
+const checkReposHealth = async (rootDir: string, config: HomeRepoConfig) => {
+  const inspected = await mapWithConcurrency(
+    config.repos,
+    resolveDefaultConcurrency(),
+    async (repo) => {
       const relPath = getRepoRelativePath(config, repo);
       const absPath = resolveSafePath(rootDir, relPath);
-      const exists = await isGitRepo(absPath);
 
-      return exists ? null : repo.name;
-    })
+      if (!(await isGitRepo(absPath))) {
+        return { kind: "missing" as const, name: repo.name };
+      }
+
+      const originCheck = await verifyRepoOrigin(absPath, repo.url, rootDir);
+
+      if (originCheck.ok) {
+        return { kind: "ok" as const, name: repo.name };
+      }
+
+      return {
+        detail: `${repo.name} (${originCheck.detail})`,
+        kind: "mismatch" as const,
+        name: repo.name,
+      };
+    }
   );
 
-  const missing = results.filter((name): name is string => name !== null);
+  const missing: string[] = [];
+  const mismatches: string[] = [];
 
-  return {
+  for (const item of inspected) {
+    if (item.kind === "missing") {
+      missing.push(item.name);
+    } else if (item.kind === "mismatch") {
+      mismatches.push(item.detail);
+    }
+  }
+
+  const missingReposCheck = {
     message:
       missing.length === 0
         ? "All configured repositories are cloned"
@@ -92,31 +131,8 @@ const checkMissingRepos = async (rootDir: string, config: HomeRepoConfig) => {
     name: "repos-cloned",
     severity: missing.length === 0 ? "ok" : "warn",
   } satisfies DoctorCheckResult;
-};
 
-const checkRepoOrigins = async (rootDir: string, config: HomeRepoConfig) => {
-  const results = await Promise.all(
-    config.repos.map(async (repo) => {
-      const relPath = getRepoRelativePath(config, repo);
-      const absPath = resolveSafePath(rootDir, relPath);
-
-      if (!(await isGitRepo(absPath))) {
-        return null;
-      }
-
-      const originUrl = await getOriginUrl(absPath);
-
-      if (originUrl !== null && areGitUrlsEquivalent(originUrl, repo.url)) {
-        return null;
-      }
-
-      return `${repo.name} (expected "${redactGitUrl(repo.url)}", got "${originUrl === null ? "none" : redactGitUrl(originUrl)}")`;
-    })
-  );
-
-  const mismatches = results.filter((entry): entry is string => entry !== null);
-
-  return {
+  const repoOriginsCheck = {
     message:
       mismatches.length === 0
         ? "All cloned repository origins match home-repo.yaml"
@@ -124,6 +140,8 @@ const checkRepoOrigins = async (rootDir: string, config: HomeRepoConfig) => {
     name: "repo-origins",
     severity: mismatches.length === 0 ? "ok" : "warn",
   } satisfies DoctorCheckResult;
+
+  return { missingReposCheck, repoOriginsCheck };
 };
 
 const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
@@ -190,6 +208,18 @@ const checkClaudeSymlink = async (rootDir: string, config: HomeRepoConfig) => {
       } satisfies DoctorCheckResult;
     }
 
+    const linkTarget = await readlink(claudePath);
+    const resolvedTarget = path.resolve(rootDir, linkTarget);
+    const expectedTarget = path.resolve(rootDir, DEFAULT_PRIMARY_AGENT_DOC);
+
+    if (resolvedTarget !== expectedTarget) {
+      return {
+        message: `CLAUDE.md symlink points to "${linkTarget}" instead of "${DEFAULT_PRIMARY_AGENT_DOC}" (run "home-repo docs generate")`,
+        name: CLAUDE_LINK_CHECK,
+        severity: "warn",
+      } satisfies DoctorCheckResult;
+    }
+
     await stat(claudePath);
 
     return {
@@ -208,25 +238,61 @@ const checkClaudeSymlink = async (rootDir: string, config: HomeRepoConfig) => {
 };
 
 const checkSkillLinks = async (rootDir: string, config: HomeRepoConfig) => {
-  const brokenByTarget = await Promise.all(
-    config.skills.targets.map(async (targetRel) => {
-      const targetDir = resolveSafePath(rootDir, targetRel);
-      const broken = await findBrokenSymlinks(targetDir);
+  try {
+    const [brokenByTarget, skillStatuses] = await Promise.all([
+      Promise.all(
+        config.skills.targets.map(async (targetRel) => {
+          const targetDir = resolveSafePath(rootDir, targetRel);
+          const broken = await findBrokenSymlinks(targetDir);
 
-      return broken.map((name) => `${toPosixPath(targetRel)}/${name}`);
-    })
-  );
+          return broken.map((name) => `${toPosixPath(targetRel)}/${name}`);
+        })
+      ),
+      listSkillsWithStatus(rootDir, config),
+    ]);
 
-  const allBroken = brokenByTarget.flat();
+    const allBroken = brokenByTarget.flat();
+    const unsynced: string[] = [];
 
-  return {
-    message:
-      allBroken.length === 0
-        ? "No broken symlinks in skill targets"
-        : `Broken symlinks detected: ${allBroken.join(", ")} (run "home-repo skills sync --prune")`,
-    name: "skill-links",
-    severity: allBroken.length === 0 ? "ok" : "warn",
-  } satisfies DoctorCheckResult;
+    for (const skill of skillStatuses) {
+      if (!skill.valid) {
+        continue;
+      }
+
+      for (const target of skill.targets) {
+        if (target.state !== "synced") {
+          unsynced.push(
+            `${skill.dirName} -> ${target.target} (${target.state})`
+          );
+        }
+      }
+    }
+
+    const issues: string[] = [];
+
+    if (allBroken.length > 0) {
+      issues.push(`broken symlinks: ${allBroken.join(", ")}`);
+    }
+
+    if (unsynced.length > 0) {
+      issues.push(`unsynced skill targets: ${unsynced.join(", ")}`);
+    }
+
+    return {
+      message:
+        issues.length === 0
+          ? "All skill targets are synced and healthy"
+          : `${issues.join("; ")} (run "home-repo skills sync --prune")`,
+      name: "skill-links",
+      severity: issues.length === 0 ? "ok" : "warn",
+    } satisfies DoctorCheckResult;
+  } catch (error) {
+    return {
+      message: error instanceof Error ? error.message : String(error),
+      name: "skill-links",
+      severity: "error",
+    } satisfies DoctorCheckResult;
+  }
 };
 
 const checkGitignoreHealth = async (
@@ -238,7 +304,7 @@ const checkGitignoreHealth = async (
 
     return {
       message: gitignoreCheck.changed
-        ? `.gitignore managed block is out of date (run "home-repo sync")`
+        ? `.gitignore managed block is out of date (run "home-repo sync --docs-only")`
         : ".gitignore managed block is up to date",
       name: "gitignore",
       severity: gitignoreCheck.changed ? "warn" : "ok",
@@ -281,28 +347,44 @@ const checkDocsHealth = async (rootDir: string, config: HomeRepoConfig) => {
 };
 
 const checkSkillsHealth = async (rootDir: string, config: HomeRepoConfig) => {
-  const { issues: skillIssues, skills } = await validateSkills(rootDir, config);
+  try {
+    const { issues: skillIssues, skills } = await validateSkills(
+      rootDir,
+      config
+    );
 
-  const skillIssueLabels = skillIssues.map(
-    (issue) => `${issue.skill} (${issue.message})`
-  );
+    const skillIssueLabels = skillIssues.map(
+      (issue) => `${issue.skill} (${issue.message})`
+    );
 
-  return {
-    message:
-      skillIssues.length === 0
-        ? `All ${skills.length} skill(s) are valid`
-        : `${skillIssues.length} skill issue(s): ${skillIssueLabels.join("; ")}`,
-    name: "skills",
-    severity: skillIssues.length === 0 ? "ok" : "error",
-  } satisfies DoctorCheckResult;
+    return {
+      message:
+        skillIssues.length === 0
+          ? `All ${skills.length} skill(s) are valid`
+          : `${skillIssues.length} skill issue(s): ${skillIssueLabels.join("; ")}`,
+      name: "skills",
+      severity: skillIssues.length === 0 ? "ok" : "error",
+    } satisfies DoctorCheckResult;
+  } catch (error) {
+    return {
+      message: error instanceof Error ? error.message : String(error),
+      name: "skills",
+      severity: "error",
+    } satisfies DoctorCheckResult;
+  }
 };
 
 export const collectDoctorReport = async (options: DoctorOptions) => {
+  const startDir =
+    options.cwd === undefined
+      ? await safeRealpath(process.cwd())
+      : await assertExistingDirectory(options.cwd);
+
   const checks: DoctorCheckResult[] = [];
 
   const [gitOk, rootDir] = await Promise.all([
     isGitAvailable(),
-    findHomeRepoRoot(options.cwd),
+    findHomeRepoRoot(startDir),
   ]);
 
   checks.push({
@@ -344,8 +426,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
   const [
     gitignoreCheck,
     docsCheck,
-    missingReposCheck,
-    repoOriginsCheck,
+    reposHealth,
     reposDirCheck,
     skillsCheck,
     linksCheck,
@@ -353,8 +434,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
   ] = await Promise.all([
     checkGitignoreHealth(rootDir, config),
     checkDocsHealth(rootDir, config),
-    checkMissingRepos(rootDir, config),
-    checkRepoOrigins(rootDir, config),
+    checkReposHealth(rootDir, config),
     checkReposDir(rootDir, config),
     checkSkillsHealth(rootDir, config),
     checkSkillLinks(rootDir, config),
@@ -364,8 +444,8 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
   checks.push(
     gitignoreCheck,
     docsCheck,
-    missingReposCheck,
-    repoOriginsCheck,
+    reposHealth.missingReposCheck,
+    reposHealth.repoOriginsCheck,
     reposDirCheck,
     skillsCheck,
     linksCheck
@@ -401,8 +481,11 @@ export const registerDoctorCommand = (program: Command) => {
     .command("doctor")
     .description("Check environment, config, docs, and skills health")
     .option("--json", "Output report as JSON")
-    .action(async (opts: DoctorOptions) => {
-      const ok = await runDoctor(opts);
+    .action(async (opts: DoctorOptions, command: Command) => {
+      const ok = await runDoctor({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
 
       if (!ok) {
         process.exitCode = 1;

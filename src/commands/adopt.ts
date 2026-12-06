@@ -1,5 +1,6 @@
 import type { Dirent } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Command } from "commander";
@@ -7,25 +8,36 @@ import type { Command } from "commander";
 import type { HomeRepoConfig, RepoEntry } from "../core/config.ts";
 import {
   appendReposToConfigFile,
+  FORBIDDEN_REPO_NAMES,
   getRepoRelativePath,
-  loadConfig,
   resolveDefaultConcurrency,
+  validateCandidateRepoAddition,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { cloneRepo, getOriginUrl, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
 import {
-  areGitUrlsEquivalent,
   CONFIG_FILENAME,
-  findHomeRepoRoot,
   inferRepoNameFromUrl,
   isInsideOrSameDir,
-  normalizeGitUrl,
+  isSafeRelativePath,
+  normalizeRelativePosixPath,
   redactGitUrl,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
+import {
+  assertExistingDirectory,
+  canonicalizeLocalGitSource,
+  loadHomeRepoContext,
+  parsePositiveIntOption,
+  resolveCommandCwd,
+  safeRealpath,
+  toGitSourceIdentityKey,
+  validateOptionalAreaOption,
+  verifyRepoOrigin,
+} from "./shared.ts";
 
 const SKIP_SCAN_DIRS = new Set([
   ".git",
@@ -38,6 +50,9 @@ const SKIP_SCAN_DIRS = new Set([
 ]);
 
 const SKIPPED_NO_ORIGIN = "skipped-no-origin" as const;
+const SKIPPED_CONFLICT = "skipped-conflict" as const;
+const SKIPPED_DUPLICATE = "skipped-duplicate" as const;
+const NAME_CONFLICT = "name-conflict" as const;
 
 export interface AdoptOptions {
   area?: string;
@@ -50,6 +65,7 @@ export const ADOPTED_ACTIONS = [
   "adopted",
   "would-adopt",
   SKIPPED_NO_ORIGIN,
+  SKIPPED_CONFLICT,
 ] as const;
 
 export type AdoptedAction = (typeof ADOPTED_ACTIONS)[number];
@@ -59,7 +75,30 @@ export interface AdoptedItem {
   path: string;
   url: string;
   action: AdoptedAction;
+  detail?: string;
 }
+
+const hasConflictingRepoPath = (
+  relPath: string,
+  seenLowerPaths: ReadonlySet<string>
+) => {
+  const lower = relPath.toLowerCase();
+
+  for (const existing of seenLowerPaths) {
+    if (
+      lower === existing ||
+      lower.startsWith(`${existing}/`) ||
+      existing.startsWith(`${lower}/`)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const formatDetailSuffix = (detail?: string) =>
+  detail !== undefined && detail !== "" ? ` (${detail})` : "";
 
 const printAdoptResults = (
   results: readonly AdoptedItem[],
@@ -80,30 +119,150 @@ const printAdoptResults = (
   }
 
   for (const item of results) {
-    console.log(`[${item.action}] ${item.name} (${item.path})`);
+    console.log(
+      `[${item.action}] ${item.name} (${item.path})${formatDetailSuffix(item.detail)}`
+    );
   }
 };
 
-export const runAdopt = async (options: AdoptOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
+const classifySingleAdoptCandidate = (
+  item: {
+    originUrl: string | null;
+    dirName: string;
+    relPath: string;
+  },
+  state: {
+    existingNames: Set<string>;
+    seenLowerPaths: Set<string>;
+  },
+  area: string | null,
+  dryRun: boolean
+) => {
+  if (item.originUrl === null) {
+    return {
+      result: {
+        action: SKIPPED_NO_ORIGIN,
+        name: item.dirName,
+        path: item.relPath,
+        url: "",
+      } satisfies AdoptedItem,
+    };
   }
 
-  let config = await loadConfig(rootDir);
+  if (
+    FORBIDDEN_REPO_NAMES.has(item.dirName) ||
+    !isSafeRelativePath(item.dirName)
+  ) {
+    return {
+      result: {
+        action: SKIPPED_CONFLICT,
+        detail: `name "${item.dirName}" is reserved or invalid`,
+        name: item.dirName,
+        path: item.relPath,
+        url: item.originUrl,
+      } satisfies AdoptedItem,
+    };
+  }
+
+  if (state.existingNames.has(item.dirName)) {
+    return {
+      result: {
+        action: SKIPPED_CONFLICT,
+        detail: `repository "${item.dirName}" already exists in ${CONFIG_FILENAME}`,
+        name: item.dirName,
+        path: item.relPath,
+        url: item.originUrl,
+      } satisfies AdoptedItem,
+    };
+  }
+
+  if (hasConflictingRepoPath(item.relPath, state.seenLowerPaths)) {
+    return {
+      result: {
+        action: SKIPPED_CONFLICT,
+        detail: `target path "${item.relPath}" conflicts with another repository`,
+        name: item.dirName,
+        path: item.relPath,
+        url: item.originUrl,
+      } satisfies AdoptedItem,
+    };
+  }
+
+  state.existingNames.add(item.dirName);
+  state.seenLowerPaths.add(item.relPath.toLowerCase());
+
+  const entry: RepoEntry = {
+    name: item.dirName,
+    url: item.originUrl,
+  };
+
+  if (area !== null) {
+    entry.area = area;
+  }
+
+  if (dryRun) {
+    return {
+      result: {
+        action: "would-adopt",
+        name: entry.name,
+        path: item.relPath,
+        url: entry.url,
+      } satisfies AdoptedItem,
+    };
+  }
+
+  return {
+    entry,
+    result: {
+      action: "adopted",
+      name: entry.name,
+      path: item.relPath,
+      url: entry.url,
+    } satisfies AdoptedItem,
+  };
+};
+
+const classifyAdoptCandidates = (
+  inspected: readonly {
+    originUrl: string | null;
+    dirName: string;
+    relPath: string;
+  }[],
+  config: HomeRepoConfig,
+  area: string | null,
+  dryRun: boolean
+) => {
+  const state = {
+    existingNames: new Set(config.repos.map((r) => r.name)),
+    seenLowerPaths: new Set(
+      config.repos.map((r) => getRepoRelativePath(config, r).toLowerCase())
+    ),
+  };
+
+  const results: AdoptedItem[] = [];
+  const toAppend: RepoEntry[] = [];
+
+  for (const item of inspected) {
+    const classified = classifySingleAdoptCandidate(item, state, area, dryRun);
+    results.push(classified.result);
+
+    if (classified.entry !== undefined) {
+      toAppend.push(classified.entry);
+    }
+  }
+
+  return { results, toAppend };
+};
+
+export const runAdopt = async (options: AdoptOptions) => {
+  const context = await loadHomeRepoContext(options.cwd);
+  let { config } = context;
+  const { rootDir } = context;
+  const area = validateOptionalAreaOption(config, options.area);
   const reposDirPath = resolveSafePath(rootDir, config.reposDir);
 
-  const registeredTopDirs = new Set(
-    config.repos.map((repo) => {
-      const rel = getRepoRelativePath(config, repo);
-
-      const under = path.posix.relative(toPosixPath(config.reposDir), rel);
-
-      return under.split("/")[0] ?? repo.name;
-    })
+  const registeredExactPaths = new Set(
+    config.repos.map((repo) => getRepoRelativePath(config, repo))
   );
 
   let entries: Dirent[];
@@ -119,12 +278,18 @@ export const runAdopt = async (options: AdoptOptions) => {
       (e) =>
         e.isDirectory() &&
         !e.name.startsWith(".") &&
-        !registeredTopDirs.has(e.name)
+        !registeredExactPaths.has(
+          normalizeRelativePosixPath(
+            path.posix.join(toPosixPath(config.reposDir), e.name)
+          )
+        )
     )
     .toSorted((a, b) => a.name.localeCompare(b.name));
 
-  const inspected = await Promise.all(
-    candidateDirs.map(async (entry) => {
+  const inspectedRaw = await mapWithConcurrency(
+    candidateDirs,
+    resolveDefaultConcurrency(),
+    async (entry) => {
       const absPath = path.join(reposDirPath, entry.name);
       const isRepo = await isGitRepo(absPath);
 
@@ -132,62 +297,57 @@ export const runAdopt = async (options: AdoptOptions) => {
         return null;
       }
 
-      const originUrl = await getOriginUrl(absPath);
+      const rawOriginUrl = await getOriginUrl(absPath);
+
+      const originUrl =
+        rawOriginUrl === null
+          ? null
+          : await canonicalizeLocalGitSource(rawOriginUrl, absPath);
 
       return {
         originUrl,
         dirName: entry.name,
-        relPath: toPosixPath(path.posix.join(config.reposDir, entry.name)),
+        relPath: normalizeRelativePosixPath(
+          path.posix.join(toPosixPath(config.reposDir), entry.name)
+        ),
       };
-    })
+    }
   );
 
-  const dryRun = options.dryRun === true;
-  const results: AdoptedItem[] = [];
-  const toAppend: RepoEntry[] = [];
+  const inspected: {
+    originUrl: string | null;
+    dirName: string;
+    relPath: string;
+  }[] = [];
 
-  for (const item of inspected) {
-    if (item === null) {
-      continue;
-    }
-
-    if (item.originUrl === null) {
-      results.push({
-        action: SKIPPED_NO_ORIGIN,
-        name: item.dirName,
-        path: item.relPath,
-        url: "",
-      });
-    } else {
-      const entry: RepoEntry = {
-        name: item.dirName,
-        url: item.originUrl,
-      };
-
-      if (options.area !== undefined && options.area !== "") {
-        entry.area = options.area;
-      }
-
-      if (dryRun) {
-        results.push({
-          action: "would-adopt",
-          name: entry.name,
-          path: item.relPath,
-          url: entry.url,
-        });
-      } else {
-        toAppend.push(entry);
-        results.push({
-          action: "adopted",
-          name: entry.name,
-          path: item.relPath,
-          url: entry.url,
-        });
-      }
+  for (const item of inspectedRaw) {
+    if (item !== null) {
+      inspected.push(item);
     }
   }
 
+  const dryRun = options.dryRun === true;
+
+  const { results, toAppend } = classifyAdoptCandidates(
+    inspected,
+    config,
+    area,
+    dryRun
+  );
+
   if (!dryRun && toAppend.length > 0) {
+    let candidateConfig = config;
+
+    for (const entry of toAppend) {
+      candidateConfig = validateCandidateRepoAddition(candidateConfig, entry);
+    }
+
+    await Promise.all([
+      access(path.join(rootDir, CONFIG_FILENAME), constants.W_OK),
+      syncGitignore(rootDir, candidateConfig, true),
+      planDocsChanges(rootDir, candidateConfig),
+    ]);
+
     config = await appendReposToConfigFile(rootDir, toAppend);
     await syncGitignore(rootDir, config);
     const docChanges = await planDocsChanges(rootDir, config);
@@ -212,10 +372,11 @@ export interface ImportOptions {
 export const IMPORT_STATUSES = [
   "candidate",
   "already-registered",
-  "name-conflict",
+  NAME_CONFLICT,
   "imported",
   "failed",
   SKIPPED_NO_ORIGIN,
+  SKIPPED_DUPLICATE,
 ] as const;
 
 export type ImportStatus = (typeof IMPORT_STATUSES)[number];
@@ -226,6 +387,11 @@ export interface DiscoveredExternalRepo {
   sourcePath: string;
   status: ImportStatus;
   detail?: string;
+}
+
+export interface ImportReport {
+  items: DiscoveredExternalRepo[];
+  hasErrors: boolean;
 }
 
 const listChildDirectories = async (dir: string, excludedRoot: string) => {
@@ -252,14 +418,6 @@ const listChildDirectories = async (dir: string, excludedRoot: string) => {
     const empty: string[] = [];
 
     return empty;
-  }
-};
-
-const safeRealpath = async (target: string) => {
-  try {
-    return await realpath(target);
-  } catch {
-    return path.resolve(target);
   }
 };
 
@@ -290,10 +448,12 @@ const scanGitReposUnder = async (
           return;
         }
 
-        if (depth > 0 && (await isGitRepo(realDir))) {
+        if (await isGitRepo(realDir)) {
           found.push(realDir);
 
-          return;
+          if (depth > 0) {
+            return;
+          }
         }
 
         if (depth < maxDepth) {
@@ -323,74 +483,162 @@ const inferImportRepoName = (originUrl: string, sourcePath: string) => {
   }
 };
 
-const classifyExternalRepos = (
-  inspected: readonly { originUrl: string | null; sourcePath: string }[],
+const classifySingleExternalRepo = (
+  row: {
+    originKey: string | null;
+    originUrl: string | null;
+    sourcePath: string;
+  },
   config: HomeRepoConfig,
-  options: ImportOptions
+  state: {
+    manifestUrls: ReadonlySet<string>;
+    seenBatchNames: Set<string>;
+    seenBatchUrls: Set<string>;
+    seenLowerPaths: Set<string>;
+  },
+  options: { apply?: boolean; area: string | null }
 ) => {
-  const existingUrls = new Set(config.repos.map((r) => normalizeGitUrl(r.url)));
-
-  const seenBatchNames = new Set(config.repos.map((r) => r.name));
-  const items: DiscoveredExternalRepo[] = [];
-  const toImport: RepoEntry[] = [];
-
-  for (const row of inspected) {
-    if (row.originUrl === null) {
-      items.push({
+  if (row.originUrl === null || row.originKey === null) {
+    return {
+      item: {
         name: path.basename(row.sourcePath),
         sourcePath: row.sourcePath,
         status: SKIPPED_NO_ORIGIN,
         url: "",
-      });
-    } else {
-      const name = inferImportRepoName(row.originUrl, row.sourcePath);
-      const normalizedOrigin = normalizeGitUrl(row.originUrl);
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
 
-      if (existingUrls.has(normalizedOrigin)) {
-        items.push({
-          name,
-          sourcePath: row.sourcePath,
-          status: "already-registered",
-          url: row.originUrl,
-        });
-      } else if (seenBatchNames.has(name)) {
-        items.push({
-          name,
-          detail: `name "${name}" conflicts with another repository; add manually with --name`,
-          sourcePath: row.sourcePath,
-          status: "name-conflict",
-          url: row.originUrl,
-        });
-      } else {
-        seenBatchNames.add(name);
-        existingUrls.add(normalizedOrigin);
+  const name = inferImportRepoName(row.originUrl, row.sourcePath);
+  const normalizedOrigin = row.originKey;
 
-        const entry: RepoEntry = {
-          name,
-          url: row.originUrl,
-        };
+  if (state.manifestUrls.has(normalizedOrigin)) {
+    return {
+      item: {
+        name,
+        sourcePath: row.sourcePath,
+        status: "already-registered",
+        url: row.originUrl,
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
 
-        if (options.area !== undefined && options.area !== "") {
-          entry.area = options.area;
-        }
+  if (state.seenBatchUrls.has(normalizedOrigin)) {
+    return {
+      item: {
+        name,
+        detail: `duplicate origin "${redactGitUrl(row.originUrl)}" already discovered in this scan`,
+        sourcePath: row.sourcePath,
+        status: SKIPPED_DUPLICATE,
+        url: row.originUrl,
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
 
-        if (options.apply === true) {
-          toImport.push(entry);
-          items.push({
-            name,
-            sourcePath: row.sourcePath,
-            status: "imported",
-            url: row.originUrl,
-          });
-        } else {
-          items.push({
-            name,
-            sourcePath: row.sourcePath,
-            status: "candidate",
-            url: row.originUrl,
-          });
-        }
-      }
+  if (FORBIDDEN_REPO_NAMES.has(name) || !isSafeRelativePath(name)) {
+    return {
+      item: {
+        name,
+        detail: `name "${name}" is reserved or invalid; add manually with --name`,
+        sourcePath: row.sourcePath,
+        status: NAME_CONFLICT,
+        url: row.originUrl,
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
+
+  if (state.seenBatchNames.has(name)) {
+    return {
+      item: {
+        name,
+        detail: `name "${name}" conflicts with another repository; add manually with --name`,
+        sourcePath: row.sourcePath,
+        status: NAME_CONFLICT,
+        url: row.originUrl,
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
+
+  const candidateRelPath = getRepoRelativePath(config, {
+    name,
+    url: row.originUrl,
+  });
+
+  if (hasConflictingRepoPath(candidateRelPath, state.seenLowerPaths)) {
+    return {
+      item: {
+        name,
+        detail: `target path "${candidateRelPath}" conflicts with another repository; add manually with --name or --path`,
+        sourcePath: row.sourcePath,
+        status: NAME_CONFLICT,
+        url: row.originUrl,
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
+
+  state.seenBatchNames.add(name);
+  state.seenBatchUrls.add(normalizedOrigin);
+  state.seenLowerPaths.add(candidateRelPath.toLowerCase());
+
+  const entry: RepoEntry = {
+    name,
+    url: row.originUrl,
+  };
+
+  if (options.area !== null) {
+    entry.area = options.area;
+  }
+
+  if (options.apply === true) {
+    return {
+      entry,
+      item: {
+        name,
+        sourcePath: row.sourcePath,
+        status: "imported",
+        url: row.originUrl,
+      } satisfies DiscoveredExternalRepo,
+    };
+  }
+
+  return {
+    item: {
+      name,
+      sourcePath: row.sourcePath,
+      status: "candidate",
+      url: row.originUrl,
+    } satisfies DiscoveredExternalRepo,
+  };
+};
+
+const classifyExternalRepos = (
+  inspected: readonly {
+    originKey: string | null;
+    originUrl: string | null;
+    sourcePath: string;
+  }[],
+  config: HomeRepoConfig,
+  manifestUrls: ReadonlySet<string>,
+  options: { apply?: boolean; area: string | null }
+) => {
+  const state = {
+    manifestUrls,
+    seenBatchNames: new Set(config.repos.map((r) => r.name)),
+    seenBatchUrls: new Set<string>(),
+    seenLowerPaths: new Set(
+      config.repos.map((r) => getRepoRelativePath(config, r).toLowerCase())
+    ),
+  };
+
+  const items: DiscoveredExternalRepo[] = [];
+  const toImport: RepoEntry[] = [];
+
+  for (const row of inspected) {
+    const classified = classifySingleExternalRepo(row, config, state, options);
+    items.push(classified.item);
+
+    if (classified.entry !== undefined) {
+      toImport.push(classified.entry);
     }
   }
 
@@ -400,6 +648,7 @@ const classifyExternalRepos = (
 const printImportResults = (
   items: readonly DiscoveredExternalRepo[],
   options: ImportOptions,
+  fromPath: string,
   reposDir: string,
   hasErrors: boolean
 ) => {
@@ -410,7 +659,7 @@ const printImportResults = (
           hasErrors,
           items,
           applied: options.apply === true,
-          from: path.resolve(options.from),
+          from: fromPath,
         },
         null,
         2
@@ -427,13 +676,11 @@ const printImportResults = (
   }
 
   for (const item of items) {
-    const detailSuffix =
-      item.detail !== undefined && item.detail !== ""
-        ? ` (${item.detail})`
-        : "";
+    const displayTarget =
+      item.url === "" ? item.sourcePath : redactGitUrl(item.url);
 
     console.log(
-      `[${item.status}] ${item.name} -> ${item.url || item.sourcePath}${detailSuffix}`
+      `[${item.status}] ${item.name} -> ${displayTarget}${formatDetailSuffix(item.detail)}`
     );
   }
 
@@ -442,6 +689,65 @@ const printImportResults = (
       `\nRe-run with --apply to register and clone into ${reposDir}/.`
     );
   }
+};
+
+const markImportItemFailed = (
+  items: DiscoveredExternalRepo[],
+  name: string,
+  detail: string
+) => {
+  const item = items.find((i) => i.name === name && i.status === "imported");
+
+  if (item !== undefined) {
+    item.status = "failed";
+    item.detail = detail;
+  }
+};
+
+const cloneEntriesBeforeRegister = async (
+  rootDir: string,
+  baseConfig: HomeRepoConfig,
+  candidates: readonly { alreadyExists: boolean; entry: RepoEntry }[],
+  items: DiscoveredExternalRepo[]
+) => {
+  const cloneOutcomes = await mapWithConcurrency(
+    candidates,
+    resolveDefaultConcurrency(),
+    async ({ alreadyExists, entry }) => {
+      if (alreadyExists) {
+        return { entry, ok: true as const };
+      }
+
+      const relPath = getRepoRelativePath(baseConfig, entry);
+      const targetDir = resolveSafePath(rootDir, relPath);
+
+      try {
+        await cloneRepo(entry.url, targetDir, entry.branch);
+
+        return { entry, ok: true as const };
+      } catch (error) {
+        return {
+          entry,
+          error: error instanceof Error ? error.message : String(error),
+          ok: false as const,
+        };
+      }
+    }
+  );
+
+  const readyToRegister: RepoEntry[] = [];
+  let hasErrors = false;
+
+  for (const outcome of cloneOutcomes) {
+    if (outcome.ok) {
+      readyToRegister.push(outcome.entry);
+    } else {
+      hasErrors = true;
+      markImportItemFailed(items, outcome.entry.name, outcome.error);
+    }
+  }
+
+  return { hasErrors, readyToRegister };
 };
 
 const applyImportedRepos = async (
@@ -453,99 +759,85 @@ const applyImportedRepos = async (
 ) => {
   let hasErrors = false;
 
-  const preChecks = await Promise.all(
-    toImport.map(async (entry) => {
+  const preChecks = await mapWithConcurrency(
+    toImport,
+    resolveDefaultConcurrency(),
+    async (entry) => {
       const relPath = getRepoRelativePath(baseConfig, entry);
       const targetDir = resolveSafePath(rootDir, relPath);
 
       if (!(await isGitRepo(targetDir))) {
-        return { entry, ok: true as const };
+        return { entry, alreadyExists: false, ok: true as const };
       }
 
-      const existingOrigin = await getOriginUrl(targetDir);
+      const originCheck = await verifyRepoOrigin(targetDir, entry.url, rootDir);
 
-      if (
-        existingOrigin === null ||
-        !areGitUrlsEquivalent(existingOrigin, entry.url)
-      ) {
+      if (!originCheck.ok) {
         return {
           entry,
-          error: `existing repository at ${relPath} has mismatched origin "${existingOrigin === null ? "none" : redactGitUrl(existingOrigin)}" (expected "${redactGitUrl(entry.url)}")`,
+          error: `existing repository at ${relPath} has mismatched origin "${originCheck.actualUrl === null ? "none" : redactGitUrl(originCheck.actualUrl)}" (expected "${redactGitUrl(entry.url)}")`,
           ok: false as const,
         };
       }
 
-      return { entry, ok: true as const };
-    })
+      return { entry, alreadyExists: true, ok: true as const };
+    }
   );
 
-  const validToImport: RepoEntry[] = [];
+  const validCandidates: { alreadyExists: boolean; entry: RepoEntry }[] = [];
 
   for (const check of preChecks) {
     if (check.ok) {
-      validToImport.push(check.entry);
+      validCandidates.push({
+        alreadyExists: check.alreadyExists,
+        entry: check.entry,
+      });
     } else {
       hasErrors = true;
-
-      const item = items.find(
-        (i) => i.name === check.entry.name && i.status === "imported"
-      );
-
-      if (item !== undefined) {
-        item.status = "failed";
-        item.detail = check.error;
-      }
+      markImportItemFailed(items, check.entry.name, check.error);
     }
   }
 
-  if (validToImport.length === 0) {
+  if (validCandidates.length === 0) {
     return { config: baseConfig, hasErrors };
   }
 
-  const config = await appendReposToConfigFile(rootDir, validToImport);
+  let previewConfig = baseConfig;
 
-  if (shouldClone) {
-    const cloneOutcomes = await mapWithConcurrency(
-      validToImport,
-      resolveDefaultConcurrency(),
-      async (entry) => {
-        const relPath = getRepoRelativePath(config, entry);
-        const targetDir = resolveSafePath(rootDir, relPath);
-
-        if (await isGitRepo(targetDir)) {
-          return { name: entry.name, ok: true };
-        }
-
-        try {
-          await cloneRepo(entry.url, targetDir, entry.branch);
-
-          return { name: entry.name, ok: true };
-        } catch (error) {
-          return {
-            error: error instanceof Error ? error.message : String(error),
-            name: entry.name,
-            ok: false,
-          };
-        }
-      }
+  for (const candidate of validCandidates) {
+    previewConfig = validateCandidateRepoAddition(
+      previewConfig,
+      candidate.entry
     );
-
-    for (const outcome of cloneOutcomes) {
-      if (!outcome.ok) {
-        hasErrors = true;
-
-        const item = items.find(
-          (i) => i.name === outcome.name && i.status === "imported"
-        );
-
-        if (item !== undefined) {
-          item.status = "failed";
-          item.detail = outcome.error;
-        }
-      }
-    }
   }
 
+  await Promise.all([
+    access(path.join(rootDir, CONFIG_FILENAME), constants.W_OK),
+    syncGitignore(rootDir, previewConfig, true),
+    planDocsChanges(rootDir, previewConfig),
+  ]);
+
+  let readyToRegister: RepoEntry[];
+
+  if (shouldClone) {
+    const cloneResult = await cloneEntriesBeforeRegister(
+      rootDir,
+      baseConfig,
+      validCandidates,
+      items
+    );
+
+    ({ readyToRegister } = cloneResult);
+    hasErrors ||= cloneResult.hasErrors;
+  } else {
+    readyToRegister = validCandidates.map((c) => c.entry);
+  }
+
+  if (readyToRegister.length === 0) {
+    return { config: baseConfig, hasErrors };
+  }
+
+  const config = await appendReposToConfigFile(rootDir, readyToRegister);
   await syncGitignore(rootDir, config);
   const docChanges = await planDocsChanges(rootDir, config);
   await applyDocsChanges(docChanges);
@@ -554,47 +846,86 @@ const applyImportedRepos = async (
 };
 
 export const runImport = async (options: ImportOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
+  const effectiveCwd =
+    options.cwd === undefined
+      ? await safeRealpath(process.cwd())
+      : await assertExistingDirectory(options.cwd);
 
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
+  const context = await loadHomeRepoContext(effectiveCwd);
+  let { config } = context;
+  const { rootDir } = context;
+  const area = validateOptionalAreaOption(config, options.area);
 
-  const fromPath = path.resolve(options.from);
+  const rawFromPath = path.isAbsolute(options.from)
+    ? options.from
+    : `${effectiveCwd}${path.sep}${options.from}`;
+
+  let fromPath: string;
 
   try {
-    const fromStat = await stat(fromPath);
+    const fromStat = await stat(rawFromPath);
 
     if (!fromStat.isDirectory()) {
-      throw new Error(`Import source is not a directory: ${fromPath}`);
+      throw new Error(`Import source is not a directory: ${rawFromPath}`);
     }
+
+    fromPath = await realpath(rawFromPath);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("Import source")) {
       throw error;
     }
 
-    throw new Error(`Import source directory does not exist: ${fromPath}`, {
+    throw new Error(`Import source directory does not exist: ${rawFromPath}`, {
       cause: error,
     });
   }
 
-  const [loadedConfig, repoDirs] = await Promise.all([
-    loadConfig(rootDir),
+  const [repoDirs, resolvedManifestUrls] = await Promise.all([
     scanGitReposUnder(fromPath, options.maxDepth, rootDir),
+    Promise.all(
+      config.repos.map(
+        async (r) => await toGitSourceIdentityKey(r.url, rootDir)
+      )
+    ),
   ]);
 
-  let config = loadedConfig;
+  const inspected = await mapWithConcurrency(
+    repoDirs,
+    resolveDefaultConcurrency(),
+    async (repoDir) => {
+      const rawOriginUrl = await getOriginUrl(repoDir);
 
-  const inspected = await Promise.all(
-    repoDirs.map(async (repoDir) => ({
-      originUrl: await getOriginUrl(repoDir),
-      sourcePath: repoDir,
-    }))
+      if (rawOriginUrl === null) {
+        return {
+          originKey: null,
+          originUrl: null,
+          sourcePath: repoDir,
+        };
+      }
+
+      const [originKey, originUrl] = await Promise.all([
+        toGitSourceIdentityKey(rawOriginUrl, repoDir),
+        canonicalizeLocalGitSource(rawOriginUrl, repoDir),
+      ]);
+
+      return {
+        originKey,
+        originUrl,
+        sourcePath: repoDir,
+      };
+    }
   );
 
-  const { items, toImport } = classifyExternalRepos(inspected, config, options);
+  const { items, toImport } = classifyExternalRepos(
+    inspected,
+    config,
+    new Set(resolvedManifestUrls),
+    {
+      area,
+      apply: options.apply,
+    }
+  );
+
   let hasErrors = false;
 
   if (options.apply === true && toImport.length > 0) {
@@ -607,13 +938,9 @@ export const runImport = async (options: ImportOptions) => {
     ));
   }
 
-  printImportResults(items, options, config.reposDir, hasErrors);
+  printImportResults(items, options, fromPath, config.reposDir, hasErrors);
 
-  if (hasErrors) {
-    process.exitCode = 1;
-  }
-
-  return items;
+  return { hasErrors, items } satisfies ImportReport;
 };
 
 export const registerAdoptAndImportCommands = (program: Command) => {
@@ -625,8 +952,8 @@ export const registerAdoptAndImportCommands = (program: Command) => {
     .option("-a, --area <area>", "Assign an area to adopted repositories")
     .option("--dry-run", "Preview repositories that would be adopted")
     .option("--json", "Output result as JSON")
-    .action(async (opts: AdoptOptions) => {
-      await runAdopt(opts);
+    .action(async (opts: AdoptOptions, command: Command) => {
+      await runAdopt({ ...opts, cwd: await resolveCommandCwd(command) });
     });
 
   program
@@ -644,19 +971,18 @@ export const registerAdoptAndImportCommands = (program: Command) => {
     .option(
       "--max-depth <number>",
       "Maximum directory depth to scan",
-      (val) => {
-        const parsed = Math.trunc(Number(val));
-
-        if (Number.isNaN(parsed) || parsed < 1) {
-          throw new Error("--max-depth must be a positive integer");
-        }
-
-        return parsed;
-      },
+      parsePositiveIntOption("--max-depth"),
       4
     )
     .option("--json", "Output result as JSON")
-    .action(async (opts: ImportOptions) => {
-      await runImport(opts);
+    .action(async (opts: ImportOptions, command: Command) => {
+      const report = await runImport({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
+
+      if (report.hasErrors) {
+        process.exitCode = 1;
+      }
     });
 };

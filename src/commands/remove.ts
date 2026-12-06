@@ -6,25 +6,26 @@ import type { Command } from "commander";
 import type { HomeRepoConfig } from "../core/config.ts";
 import {
   getRepoRelativePath,
-  loadConfig,
   removeRepoFromConfigFile,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import {
   checkLocalOnlyWork,
-  getOriginUrl,
   getRepoStatus,
   listIgnoredFiles,
 } from "../core/git.ts";
+import { enoentErrorSchema } from "../utils/fs.ts";
 import {
-  areGitUrlsEquivalent,
   CONFIG_FILENAME,
-  findHomeRepoRoot,
   isInsideOrSameDir,
   normalizeRelativePosixPath,
-  redactGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
+import {
+  loadHomeRepoContext,
+  resolveCommandCwd,
+  verifyRepoOrigin,
+} from "./shared.ts";
 
 export interface RemoveOptions {
   deleteFiles?: boolean;
@@ -70,8 +71,12 @@ const pathExistsLstat = async (targetPath: string) => {
     await lstat(targetPath);
 
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (enoentErrorSchema.safeParse(error).success) {
+      return false;
+    }
+
+    throw error;
   }
 };
 
@@ -186,8 +191,12 @@ const assertWithinDeleteBoundary = async (
 
   try {
     targetStat = await lstat(targetDir);
-  } catch {
-    return false;
+  } catch (error) {
+    if (enoentErrorSchema.safeParse(error).success) {
+      return false;
+    }
+
+    throw error;
   }
 
   if (targetStat.isSymbolicLink()) {
@@ -231,10 +240,9 @@ const formatSensitiveFilesPreview = (files: readonly string[]) => {
 };
 
 const collectDeleteBlockReasons = (
-  expectedUrl: string,
   status: Awaited<ReturnType<typeof getRepoStatus>>,
   localWork: Awaited<ReturnType<typeof checkLocalOnlyWork>>,
-  originUrl: string | null,
+  originCheck: Awaited<ReturnType<typeof verifyRepoOrigin>>,
   ignored: Awaited<ReturnType<typeof listIgnoredFiles>>
 ) => {
   const reasons: string[] = [];
@@ -251,15 +259,12 @@ const collectDeleteBlockReasons = (
     reasons.push("unverifiable ignored files");
   }
 
-  if (originUrl !== null && !areGitUrlsEquivalent(originUrl, expectedUrl)) {
-    reasons.push(
-      `origin mismatch (expected "${redactGitUrl(expectedUrl)}", got "${redactGitUrl(originUrl)}")`
-    );
-  } else if (
-    originUrl === null &&
-    (status.error === undefined || status.error === "")
-  ) {
-    reasons.push("missing origin remote");
+  if (!originCheck.ok) {
+    if (originCheck.actualUrl !== null) {
+      reasons.push(originCheck.detail);
+    } else if (status.error === undefined || status.error === "") {
+      reasons.push("missing origin remote");
+    }
   }
 
   if (status.dirty) {
@@ -290,6 +295,7 @@ const collectDeleteBlockReasons = (
 const assertSafeToDelete = async (
   name: string,
   expectedUrl: string,
+  rootDir: string,
   relPath: string,
   targetDir: string
 ) => {
@@ -297,8 +303,12 @@ const assertSafeToDelete = async (
 
   try {
     targetStat = await lstat(targetDir);
-  } catch {
-    return;
+  } catch (error) {
+    if (enoentErrorSchema.safeParse(error).success) {
+      return;
+    }
+
+    throw error;
   }
 
   if (!targetStat.isDirectory()) {
@@ -307,11 +317,11 @@ const assertSafeToDelete = async (
     );
   }
 
-  const [entries, status, localWork, originUrl, ignored] = await Promise.all([
+  const [entries, status, localWork, originCheck, ignored] = await Promise.all([
     readdir(targetDir),
     getRepoStatus(targetDir),
     checkLocalOnlyWork(targetDir),
-    getOriginUrl(targetDir),
+    verifyRepoOrigin(targetDir, expectedUrl, rootDir),
     listIgnoredFiles(targetDir),
   ]);
 
@@ -326,10 +336,9 @@ const assertSafeToDelete = async (
   }
 
   const reasons = collectDeleteBlockReasons(
-    expectedUrl,
     status,
     localWork,
-    originUrl,
+    originCheck,
     ignored
   );
 
@@ -341,15 +350,7 @@ const assertSafeToDelete = async (
 };
 
 export const runRemove = async (name: string, options: RemoveOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
   const targetRepo = config.repos.find((r) => r.name === name);
 
   if (targetRepo === undefined) {
@@ -370,7 +371,13 @@ export const runRemove = async (name: string, options: RemoveOptions) => {
     );
 
     if (hasDeleteTarget && options.force !== true) {
-      await assertSafeToDelete(name, targetRepo.url, relPath, targetDir);
+      await assertSafeToDelete(
+        name,
+        targetRepo.url,
+        rootDir,
+        relPath,
+        targetDir
+      );
     }
   }
 
@@ -384,17 +391,17 @@ export const runRemove = async (name: string, options: RemoveOptions) => {
   await removeRepoFromConfigFile(rootDir, name);
   console.log(`Removed "${name}" from ${CONFIG_FILENAME}`);
 
-  if (options.deleteFiles === true && hasDeleteTarget) {
-    await rm(targetDir, { force: true, recursive: true });
-    console.log(`  - deleted ${relPath}`);
-  }
-
   await applyDocsChanges(docChanges);
 
   for (const change of docChanges) {
     if (change.action !== "unchanged") {
       console.log(`  - ${change.relativePath} (${change.action})`);
     }
+  }
+
+  if (options.deleteFiles === true && hasDeleteTarget) {
+    await rm(targetDir, { force: true, recursive: true });
+    console.log(`  - deleted ${relPath}`);
   }
 };
 
@@ -411,7 +418,7 @@ export const registerRemoveCommand = (program: Command) => {
       "-f, --force",
       "Force deletion even when the repository has uncommitted changes, unpushed commits, or stashes"
     )
-    .action(async (name: string, opts: RemoveOptions) => {
-      await runRemove(name, opts);
+    .action(async (name: string, opts: RemoveOptions, command: Command) => {
+      await runRemove(name, { ...opts, cwd: await resolveCommandCwd(command) });
     });
 };

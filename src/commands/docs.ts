@@ -1,8 +1,7 @@
 import type { Command } from "commander";
 
-import { loadConfig } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
-import { CONFIG_FILENAME, findHomeRepoRoot } from "../utils/paths.ts";
+import { loadHomeRepoContext, resolveCommandCwd } from "./shared.ts";
 
 export interface DocsGenerateOptions {
   check?: boolean;
@@ -12,15 +11,7 @@ export interface DocsGenerateOptions {
 }
 
 export const runDocsGenerate = async (options: DocsGenerateOptions) => {
-  const rootDir = await findHomeRepoRoot(options.cwd);
-
-  if (rootDir === null) {
-    throw new Error(
-      `Could not find ${CONFIG_FILENAME}. Run "home-repo init" first.`
-    );
-  }
-
-  const config = await loadConfig(rootDir);
+  const { config, rootDir } = await loadHomeRepoContext(options.cwd);
   const changes = await planDocsChanges(rootDir, config);
   const pending = changes.filter((c) => c.action !== "unchanged");
 
@@ -114,8 +105,11 @@ export const registerDocsCommand = (program: Command) => {
     )
     .option("--dry-run", "Show planned changes without writing files")
     .option("--json", "Output result as JSON")
-    .action(async (opts: DocsGenerateOptions) => {
-      const ok = await runDocsGenerate(opts);
+    .action(async (opts: DocsGenerateOptions, command: Command) => {
+      const ok = await runDocsGenerate({
+        ...opts,
+        cwd: await resolveCommandCwd(command),
+      });
 
       if (!ok) {
         process.exitCode = 1;
