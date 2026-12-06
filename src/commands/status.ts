@@ -4,6 +4,7 @@ import {
   assertKnownAreas,
   getRepoRelativePath,
   loadConfig,
+  resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
 import type { RepoGitStatus } from "../core/git.ts";
@@ -116,7 +117,7 @@ export const collectStatus = async (options: StatusOptions) => {
 
   let rows = await mapWithConcurrency(
     filteredRepos,
-    config.settings.concurrency,
+    resolveDefaultConcurrency(),
     async (repo) => {
       const relPath = getRepoRelativePath(config, repo);
       const absPath = resolveSafePath(rootDir, relPath);

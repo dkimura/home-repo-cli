@@ -7,10 +7,11 @@ import type { Command } from "commander";
 import type { HomeRepoConfig } from "../core/config.ts";
 import { getRepoRelativePath, loadConfig } from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
-import { isGitAvailable, isGitRepo } from "../core/git.ts";
+import { getOriginUrl, isGitAvailable, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { validateSkills } from "../core/skills.ts";
 import {
+  areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
   resolveSafePath,
@@ -92,17 +93,46 @@ const checkMissingRepos = async (rootDir: string, config: HomeRepoConfig) => {
   } satisfies DoctorCheckResult;
 };
 
+const checkRepoOrigins = async (rootDir: string, config: HomeRepoConfig) => {
+  const results = await Promise.all(
+    config.repos.map(async (repo) => {
+      const relPath = getRepoRelativePath(config, repo);
+      const absPath = resolveSafePath(rootDir, relPath);
+
+      if (!(await isGitRepo(absPath))) {
+        return null;
+      }
+
+      const originUrl = await getOriginUrl(absPath);
+
+      if (originUrl !== null && areGitUrlsEquivalent(originUrl, repo.url)) {
+        return null;
+      }
+
+      return `${repo.name} (expected "${repo.url}", got "${originUrl ?? "none"}")`;
+    })
+  );
+
+  const mismatches = results.filter((entry): entry is string => entry !== null);
+
+  return {
+    message:
+      mismatches.length === 0
+        ? "All cloned repository origins match home-repo.yaml"
+        : `Origin mismatch: ${mismatches.join("; ")}`,
+    name: "repo-origins",
+    severity: mismatches.length === 0 ? "ok" : "warn",
+  } satisfies DoctorCheckResult;
+};
+
 const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
-  const reposDirPath = resolveSafePath(rootDir, config.settings.reposDir);
+  const reposDirPath = resolveSafePath(rootDir, config.reposDir);
 
   const expectedTopLevel = new Set(
     config.repos.map((repo) => {
       const rel = getRepoRelativePath(config, repo);
 
-      const underRepos = path.posix.relative(
-        toPosixPath(config.settings.reposDir),
-        rel
-      );
+      const underRepos = path.posix.relative(toPosixPath(config.reposDir), rel);
 
       return underRepos.split("/")[0] ?? repo.name;
     })
@@ -125,14 +155,14 @@ const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
     return {
       message:
         unregistered.length === 0
-          ? `No unregistered directories in ${config.settings.reposDir}/`
-          : `Unregistered directories in ${config.settings.reposDir}/: ${unregistered.join(", ")}`,
+          ? `No unregistered directories in ${config.reposDir}/`
+          : `Unregistered directories in ${config.reposDir}/: ${unregistered.join(", ")}`,
       name: "repos-dir",
       severity: unregistered.length === 0 ? "ok" : "warn",
     } satisfies DoctorCheckResult;
   } catch {
     return {
-      message: `${config.settings.reposDir}/ does not exist yet`,
+      message: `${config.reposDir}/ does not exist yet`,
       name: "repos-dir",
       severity: "ok",
     } satisfies DoctorCheckResult;
@@ -142,10 +172,7 @@ const checkReposDir = async (rootDir: string, config: HomeRepoConfig) => {
 const CLAUDE_LINK_CHECK = "claude-link";
 
 const checkClaudeSymlink = async (rootDir: string, config: HomeRepoConfig) => {
-  if (
-    !config.agentFiles.claude.enabled ||
-    config.agentFiles.claude.mode !== "symlink"
-  ) {
+  if (config.claude !== "symlink") {
     return null;
   }
 
@@ -317,6 +344,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     gitignoreCheck,
     docsCheck,
     missingReposCheck,
+    repoOriginsCheck,
     reposDirCheck,
     skillsCheck,
     linksCheck,
@@ -325,6 +353,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     checkGitignoreHealth(rootDir, config),
     checkDocsHealth(rootDir, config),
     checkMissingRepos(rootDir, config),
+    checkRepoOrigins(rootDir, config),
     checkReposDir(rootDir, config),
     checkSkillsHealth(rootDir, config),
     checkSkillLinks(rootDir, config),
@@ -335,6 +364,7 @@ export const collectDoctorReport = async (options: DoctorOptions) => {
     gitignoreCheck,
     docsCheck,
     missingReposCheck,
+    repoOriginsCheck,
     reposDirCheck,
     skillsCheck,
     linksCheck

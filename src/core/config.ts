@@ -7,8 +7,37 @@ import { z } from "zod/v4";
 import {
   CONFIG_FILENAME,
   isSafeRelativePath,
+  normalizeRelativePosixPath,
   toPosixPath,
 } from "../utils/paths.ts";
+
+export const DEFAULT_REPOS_DIR = "repos";
+export const DEFAULT_AREAS_DIR = "docs/areas";
+export const DEFAULT_PRIMARY_AGENT_DOC = "AGENTS.md";
+export const DEFAULT_SKILLS_SOURCE_DIR = "skills";
+export const DEFAULT_CLAUDE_SKILLS_DIR = ".claude/skills";
+export const DEFAULT_AGENTS_SKILLS_DIR = ".agents/skills";
+export const PROGRESSIVE_DISCLOSURE_THRESHOLD = 20;
+export const DEFAULT_CONCURRENCY = 4;
+
+const MAX_CONCURRENCY = 32;
+
+/**
+ * Resolve default concurrency from HOME_REPO_CONCURRENCY or DEFAULT_CONCURRENCY.
+ */
+export const resolveDefaultConcurrency = () => {
+  const envVal = process.env.HOME_REPO_CONCURRENCY;
+
+  if (envVal !== undefined && envVal !== "") {
+    const parsed = Math.trunc(Number(envVal));
+
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      return Math.min(parsed, MAX_CONCURRENCY);
+    }
+  }
+
+  return DEFAULT_CONCURRENCY;
+};
 
 const safeRelativePathSchema = z
   .string()
@@ -26,7 +55,23 @@ const areaKeySchema = z
       "Area name must contain only alphanumeric characters, '.', '_', or '-'",
   });
 
-export const repoEntrySchema = z.strictObject({
+export const claudeModeSchema = z.literal([
+  false,
+  "pointer",
+  "mirror",
+  "symlink",
+]);
+
+export type ClaudeMode = z.infer<typeof claudeModeSchema>;
+
+export const skillsConfigSchema = z.strictObject({
+  mode: z.enum(["symlink", "copy"]).default("symlink"),
+  targets: z
+    .array(safeRelativePathSchema)
+    .default([DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR]),
+});
+
+export const repoObjectEntrySchema = z.strictObject({
   area: areaKeySchema.optional(),
   branch: z
     .string()
@@ -36,103 +81,152 @@ export const repoEntrySchema = z.strictObject({
     })
     .optional(),
   description: z.string().optional(),
-  hint: z.string().optional(),
-  name: z.string().min(1),
   path: safeRelativePathSchema.optional(),
   url: z.string().min(1),
 });
 
-export const areaConfigSchema = z.strictObject({
-  description: z.string().optional(),
-});
+export const repoValueSchema = z.union([
+  z.string().min(1),
+  repoObjectEntrySchema,
+]);
 
-const DEFAULT_AREAS_DIR = "docs/areas";
-const DEFAULT_CLAUDE_SKILLS_DIR = ".claude/skills";
-const DEFAULT_AGENTS_SKILLS_DIR = ".agents/skills";
+export type RepoYamlValue = z.infer<typeof repoValueSchema>;
 
-export const settingsSchema = z.strictObject({
-  areasDir: safeRelativePathSchema.default(DEFAULT_AREAS_DIR),
-  concurrency: z.number().int().min(1).max(32).default(4),
-  progressiveDisclosureThreshold: z.number().int().min(1).default(20),
-  reposDir: safeRelativePathSchema.default("repos"),
-});
+export interface RepoEntry {
+  name: string;
+  url: string;
+  description?: string;
+  area?: string;
+  branch?: string;
+  path?: string;
+}
 
-export const claudeFileSchema = z.strictObject({
-  enabled: z.boolean().default(true),
-  mode: z.enum(["pointer", "mirror", "symlink"]).default("pointer"),
-});
+export interface HomeRepoConfig {
+  reposDir: string;
+  claude: ClaudeMode;
+  skills: z.infer<typeof skillsConfigSchema>;
+  repos: RepoEntry[];
+}
 
-export const agentFilesSchema = z.strictObject({
-  claude: claudeFileSchema.default({ enabled: true, mode: "pointer" }),
-  primary: safeRelativePathSchema.default("AGENTS.md"),
-});
+const toRepoEntry = (name: string, value: RepoYamlValue) => {
+  const stringUrl = z.string().safeParse(value);
 
-export const skillsConfigSchema = z.strictObject({
-  gitignoreTargets: z.boolean().default(true),
-  mode: z.enum(["symlink", "copy"]).default("symlink"),
-  source: safeRelativePathSchema.default("skills"),
-  targets: z
-    .array(safeRelativePathSchema)
-    .default([DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR]),
-});
+  if (stringUrl.success) {
+    return { name, url: stringUrl.data } satisfies RepoEntry;
+  }
+
+  const obj = repoObjectEntrySchema.parse(value);
+
+  const entry: RepoEntry = {
+    name,
+    url: obj.url,
+  };
+
+  if (obj.description !== undefined) {
+    entry.description = obj.description;
+  }
+
+  if (obj.area !== undefined) {
+    entry.area = obj.area;
+  }
+
+  if (obj.branch !== undefined) {
+    entry.branch = obj.branch;
+  }
+
+  if (obj.path !== undefined) {
+    entry.path = obj.path;
+  }
+
+  return entry;
+};
+
+const normalizeReposRecord = (
+  reposRecord: Record<string, RepoYamlValue>,
+  orderedNames?: readonly string[] | null
+) => {
+  let keys: string[];
+
+  if (orderedNames === undefined || orderedNames === null) {
+    keys = Object.keys(reposRecord);
+  } else {
+    const orderedSet = new Set(orderedNames);
+
+    keys = [
+      ...orderedNames.filter((name) => Object.hasOwn(reposRecord, name)),
+      ...Object.keys(reposRecord).filter((name) => !orderedSet.has(name)),
+    ];
+  }
+
+  const entries: RepoEntry[] = [];
+
+  for (const name of keys) {
+    const value = reposRecord[name];
+
+    if (value !== undefined) {
+      entries.push(toRepoEntry(name, value));
+    }
+  }
+
+  return entries;
+};
 
 export const homeRepoConfigSchema = z
   .strictObject({
-    agentFiles: agentFilesSchema.default({
-      claude: { enabled: true, mode: "pointer" },
-      primary: "AGENTS.md",
-    }),
-    areas: z.record(areaKeySchema, areaConfigSchema).default({}),
-    repos: z.array(repoEntrySchema).default([]),
-    settings: settingsSchema.default({
-      areasDir: DEFAULT_AREAS_DIR,
-      concurrency: 4,
-      progressiveDisclosureThreshold: 20,
-      reposDir: "repos",
-    }),
+    claude: claudeModeSchema.default("pointer"),
+    repos: z.record(z.string().min(1), repoValueSchema).default({}),
+    reposDir: safeRelativePathSchema.default(DEFAULT_REPOS_DIR),
     skills: skillsConfigSchema.default({
-      gitignoreTargets: true,
       mode: "symlink",
-      source: "skills",
       targets: [DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR],
     }),
-    version: z.literal(1).default(1),
   })
   .check((ctx) => {
-    const config = ctx.value;
-    const seenNames = new Set<string>();
     const seenPaths = new Set<string>();
 
-    for (const [index, repo] of config.repos.entries()) {
-      if (seenNames.has(repo.name)) {
+    for (const [name, value] of Object.entries(ctx.value.repos)) {
+      const parsedObj = repoObjectEntrySchema.safeParse(value);
+      const explicitPath = parsedObj.success ? parsedObj.data.path : undefined;
+      const rawRelPath = explicitPath ?? name;
+
+      const issuePath: PropertyKey[] =
+        explicitPath === undefined ? ["repos", name] : ["repos", name, "path"];
+
+      if (!isSafeRelativePath(rawRelPath)) {
         ctx.issues.push({
           code: "custom",
-          input: repo.name,
-          message: `Duplicate repository name: "${repo.name}"`,
-          path: ["repos", index, "name"],
+          input: rawRelPath,
+          message: `Invalid repository path derived from "${rawRelPath}"`,
+          path: issuePath,
         });
+
+        continue;
       }
 
-      seenNames.add(repo.name);
-
-      const relPath = toPosixPath(repo.path ?? repo.name);
-
-      if (!isSafeRelativePath(relPath)) {
-        ctx.issues.push({
-          code: "custom",
-          input: relPath,
-          message: `Invalid repository path derived from "${relPath}"`,
-          path: ["repos", index, repo.path === undefined ? "name" : "path"],
-        });
-      }
+      const relPath = normalizeRelativePosixPath(rawRelPath);
 
       if (seenPaths.has(relPath)) {
         ctx.issues.push({
           code: "custom",
           input: relPath,
           message: `Duplicate repository target path: "${relPath}"`,
-          path: ["repos", index, "path"],
+          path: issuePath,
         });
+      } else {
+        for (const existingPath of seenPaths) {
+          if (
+            relPath.startsWith(`${existingPath}/`) ||
+            existingPath.startsWith(`${relPath}/`)
+          ) {
+            ctx.issues.push({
+              code: "custom",
+              input: relPath,
+              message: `Overlapping repository target path: "${relPath}" conflicts with "${existingPath}"`,
+              path: issuePath,
+            });
+            break;
+          }
+        }
       }
 
       seenPaths.add(relPath);
@@ -145,6 +239,115 @@ export const generateConfigJsonSchema = () =>
     target: "draft-2020-12",
   });
 
+export const formatZodIssues = (
+  issues: readonly { path: PropertyKey[]; message: string }[]
+) =>
+  issues
+    .map(
+      (issue) =>
+        `  - ${issue.path.map(String).join(".") || "(root)"}: ${issue.message}`
+    )
+    .join("\n");
+
+const toConfigFromParsed = (
+  parsed: z.infer<typeof homeRepoConfigSchema>,
+  orderedRepoNames?: readonly string[] | null
+) =>
+  ({
+    claude: parsed.claude,
+    repos: normalizeReposRecord(parsed.repos, orderedRepoNames),
+    reposDir: parsed.reposDir,
+    skills: parsed.skills,
+  }) satisfies HomeRepoConfig;
+
+export type HomeRepoConfigInput = z.input<typeof homeRepoConfigSchema>;
+
+/**
+ * Parse and validate a config input object into the normalized HomeRepoConfig model.
+ */
+export const parseConfig = (
+  raw: HomeRepoConfigInput = {},
+  orderedRepoNames?: readonly string[] | null
+) => {
+  const result = homeRepoConfigSchema.safeParse(raw);
+
+  if (!result.success) {
+    throw new Error(
+      `Invalid ${CONFIG_FILENAME}:\n${formatZodIssues(result.error.issues)}`
+    );
+  }
+
+  return toConfigFromParsed(result.data, orderedRepoNames);
+};
+
+const toYamlRepoValue = (entry: RepoEntry) => {
+  const hasDetails =
+    entry.description !== undefined ||
+    entry.area !== undefined ||
+    entry.path !== undefined ||
+    entry.branch !== undefined;
+
+  if (!hasDetails) {
+    return entry.url satisfies RepoYamlValue;
+  }
+
+  const obj: z.infer<typeof repoObjectEntrySchema> = {
+    url: entry.url,
+  };
+
+  if (entry.description !== undefined) {
+    obj.description = entry.description;
+  }
+
+  if (entry.area !== undefined) {
+    obj.area = entry.area;
+  }
+
+  if (entry.path !== undefined) {
+    obj.path = entry.path;
+  }
+
+  if (entry.branch !== undefined) {
+    obj.branch = entry.branch;
+  }
+
+  return obj satisfies RepoYamlValue;
+};
+
+/**
+ * Validate adding a candidate repository entry against the full config schema.
+ */
+export const validateCandidateRepoAddition = (
+  config: HomeRepoConfig,
+  entry: RepoEntry
+) => {
+  const reposRecord: Record<string, RepoYamlValue> = {};
+
+  for (const existing of config.repos) {
+    reposRecord[existing.name] = toYamlRepoValue(existing);
+  }
+
+  reposRecord[entry.name] = toYamlRepoValue(entry);
+
+  const result = homeRepoConfigSchema.safeParse({
+    claude: config.claude,
+    repos: reposRecord,
+    reposDir: config.reposDir,
+    skills: config.skills,
+  });
+
+  if (!result.success) {
+    throw new Error(
+      `Invalid repository options:\n${formatZodIssues(result.error.issues)}`
+    );
+  }
+
+  return toConfigFromParsed(result.data, [
+    ...config.repos.map((r) => r.name),
+    entry.name,
+  ]);
+};
+
 export const assertKnownAreas = (
   config: HomeRepoConfig,
   requestedAreas: readonly string[]
@@ -153,7 +356,7 @@ export const assertKnownAreas = (
     return;
   }
 
-  const knownAreas = new Set<string>(Object.keys(config.areas));
+  const knownAreas = new Set<string>();
 
   for (const repo of config.repos) {
     if (repo.area !== undefined) {
@@ -202,32 +405,21 @@ export const assertKnownRepos = (
   }
 };
 
-export type RepoEntry = z.infer<typeof repoEntrySchema>;
-
-export type HomeRepoConfig = z.infer<typeof homeRepoConfigSchema>;
-
 export const getRepoRelativePath = (
   config: HomeRepoConfig,
   repo: RepoEntry
 ) => {
   const subPath = repo.path ?? repo.name;
 
-  return toPosixPath(
-    path.posix.join(toPosixPath(config.settings.reposDir), toPosixPath(subPath))
+  return normalizeRelativePosixPath(
+    path.posix.join(toPosixPath(config.reposDir), toPosixPath(subPath))
   );
 };
 
 export const createDefaultConfig = (options?: { enableClaude?: boolean }) =>
-  homeRepoConfigSchema.parse({
-    agentFiles: {
-      claude: {
-        enabled: options?.enableClaude ?? true,
-        mode: "pointer",
-      },
-      primary: "AGENTS.md",
-    },
-    repos: [],
-    version: 1,
+  parseConfig({
+    claude: options?.enableClaude === false ? false : "pointer",
+    repos: {},
   });
 
 export const renderInitialConfigYaml = (options?: {
@@ -235,46 +427,131 @@ export const renderInitialConfigYaml = (options?: {
 }) => {
   const enableClaude = options?.enableClaude ?? true;
 
-  const doc = new YAML.Document({
-    version: 1,
-    settings: {
-      reposDir: "repos",
-      areasDir: DEFAULT_AREAS_DIR,
-      progressiveDisclosureThreshold: 20,
-      concurrency: 4,
-    },
-    agentFiles: {
-      primary: "AGENTS.md",
-      claude: {
-        enabled: enableClaude,
-        mode: "pointer",
-      },
-    },
-    skills: {
-      source: "skills",
-      targets: [DEFAULT_CLAUDE_SKILLS_DIR, DEFAULT_AGENTS_SKILLS_DIR],
-      mode: "symlink",
-      gitignoreTargets: true,
-    },
-    repos: [],
-  });
+  if (!enableClaude) {
+    return "claude: false\nrepos: {}\n";
+  }
 
-  return doc.toString({ indent: 2, lineWidth: 100 });
+  return "repos: {}\n";
 };
 
-export const formatZodIssues = (
-  issues: readonly { path: PropertyKey[]; message: string }[]
-) =>
-  issues
-    .map(
-      (issue) =>
-        `  - ${issue.path.map(String).join(".") || "(root)"}: ${issue.message}`
-    )
-    .join("\n");
+const hasLegacyRepoHint = (doc: YAML.Document.Parsed) => {
+  const reposNode = doc.get("repos", true);
 
-const parseConfigYaml = (rawYaml: string) => {
-  const parsed: unknown = YAML.parse(rawYaml);
-  const result = homeRepoConfigSchema.safeParse(parsed ?? {});
+  if (YAML.isSeq(reposNode)) {
+    return reposNode.items.some((item) => YAML.isMap(item) && item.has("hint"));
+  }
+
+  if (YAML.isMap(reposNode)) {
+    return reposNode.items.some(
+      (pair) => YAML.isMap(pair.value) && pair.value.has("hint")
+    );
+  }
+
+  return false;
+};
+
+const collectLegacyConfigHints = (doc: YAML.Document.Parsed) => {
+  if (!YAML.isMap(doc.contents)) {
+    return [];
+  }
+
+  const hints: string[] = [];
+
+  if (doc.has("version")) {
+    hints.push('Remove "version" (no longer needed).');
+  }
+
+  if (doc.has("settings")) {
+    hints.push(
+      'Remove "settings" and move "settings.reposDir" to top-level "reposDir" (areasDir, progressiveDisclosureThreshold, and concurrency now use conventions/CLI flags).'
+    );
+  }
+
+  if (doc.has("agentFiles")) {
+    hints.push(
+      'Replace "agentFiles.claude" with top-level "claude: pointer | mirror | symlink | false" and remove "agentFiles" (primary doc is fixed to AGENTS.md).'
+    );
+  }
+
+  if (doc.has("areas")) {
+    hints.push(
+      'Remove "areas" (areas are derived from each repo\'s "area" field; keep custom area notes outside generated markers in AGENTS.md).'
+    );
+  }
+
+  const skillsNode = doc.get("skills", true);
+
+  if (
+    YAML.isMap(skillsNode) &&
+    (skillsNode.has("source") || skillsNode.has("gitignoreTargets"))
+  ) {
+    hints.push(
+      'Remove "skills.source" and "skills.gitignoreTargets" (fixed to "skills" and auto-gitignored).'
+    );
+  }
+
+  const reposNode = doc.get("repos", true);
+
+  if (YAML.isSeq(reposNode)) {
+    hints.push(
+      'Convert "repos" from a list to a map keyed by repo name (e.g. "repos:\\n  my-app: git@..." or "repos:\\n  my-app:\\n    url: git@...").'
+    );
+  }
+
+  if (hasLegacyRepoHint(doc)) {
+    hints.push('Remove repo "hint" and merge it into "description".');
+  }
+
+  return hints;
+};
+
+const extractOrderedRepoNames = (doc: YAML.Document.Parsed) => {
+  const reposNode = doc.get("repos", true);
+
+  if (!YAML.isMap(reposNode)) {
+    return null;
+  }
+
+  const names: string[] = [];
+
+  for (const pair of reposNode.items) {
+    if (YAML.isScalar(pair.key)) {
+      const parsedKey = z.string().safeParse(pair.key.value);
+
+      if (parsedKey.success) {
+        names.push(parsedKey.data);
+      }
+    }
+  }
+
+  return names;
+};
+
+const formatBulletList = (items: readonly string[]) =>
+  items.map((item) => `  - ${item}`).join("\n");
+
+export const parseConfigYaml = (rawYaml: string) => {
+  const doc = YAML.parseDocument(rawYaml, { stringKeys: true });
+
+  if (doc.errors.length > 0) {
+    const errorLines = formatBulletList(doc.errors.map((e) => e.message));
+
+    throw new Error(`Invalid ${CONFIG_FILENAME}:\n${errorLines}`);
+  }
+
+  const legacyHints = collectLegacyConfigHints(doc);
+
+  if (legacyHints.length > 0) {
+    const hintLines = formatBulletList(legacyHints);
+
+    throw new Error(
+      `Unsupported legacy ${CONFIG_FILENAME} format:\n${hintLines}\nRun "home-repo schema" to see the current schema.`
+    );
+  }
+
+  const orderedRepoNames = extractOrderedRepoNames(doc);
+  const rawParsed: unknown = doc.toJS();
+  const result = homeRepoConfigSchema.safeParse(rawParsed ?? {});
 
   if (!result.success) {
     throw new Error(
@@ -282,7 +559,7 @@ const parseConfigYaml = (rawYaml: string) => {
     );
   }
 
-  return result.data;
+  return toConfigFromParsed(result.data, orderedRepoNames);
 };
 
 export const loadConfig = async (rootDir: string) => {
@@ -303,55 +580,36 @@ export const writeInitialConfig = async (
   return createDefaultConfig(options);
 };
 
-const toOrderedRepoObject = (entry: RepoEntry) => {
-  const obj: RepoEntry = {
-    name: entry.name,
-    url: entry.url,
-  };
-
-  if (entry.description !== undefined) {
-    obj.description = entry.description;
-  }
-
-  if (entry.area !== undefined) {
-    obj.area = entry.area;
-  }
-
-  if (entry.path !== undefined) {
-    obj.path = entry.path;
-  }
-
-  if (entry.branch !== undefined) {
-    obj.branch = entry.branch;
-  }
-
-  if (entry.hint !== undefined) {
-    obj.hint = entry.hint;
-  }
-
-  return obj;
-};
-
 export const appendReposToConfigFile = async (
   rootDir: string,
   entries: readonly RepoEntry[]
 ) => {
   const configPath = path.join(rootDir, CONFIG_FILENAME);
   const raw = await readFile(configPath, "utf-8");
-  const doc = YAML.parseDocument(raw);
+  const doc = YAML.parseDocument(raw, { stringKeys: true });
   const existingNode = doc.get("repos", true);
 
-  if (YAML.isSeq(existingNode)) {
+  if (YAML.isMap(existingNode)) {
     existingNode.flow = false;
 
     for (const entry of entries) {
-      existingNode.add(doc.createNode(toOrderedRepoObject(entry)));
+      if (existingNode.has(entry.name)) {
+        throw new Error(
+          `Repository "${entry.name}" already exists in ${CONFIG_FILENAME}.`
+        );
+      }
+
+      existingNode.set(entry.name, doc.createNode(toYamlRepoValue(entry)));
     }
   } else {
-    doc.set(
-      "repos",
-      doc.createNode(entries.map((entry) => toOrderedRepoObject(entry)))
-    );
+    const nextMap = new YAML.YAMLMap();
+    nextMap.flow = false;
+
+    for (const entry of entries) {
+      nextMap.set(entry.name, doc.createNode(toYamlRepoValue(entry)));
+    }
+
+    doc.set("repos", nextMap);
   }
 
   const nextYaml = doc.toString({ indent: 2, lineWidth: 100 });
@@ -372,22 +630,19 @@ export const removeRepoFromConfigFile = async (
 ) => {
   const configPath = path.join(rootDir, CONFIG_FILENAME);
   const raw = await readFile(configPath, "utf-8");
-  const doc = YAML.parseDocument(raw);
+  const doc = YAML.parseDocument(raw, { stringKeys: true });
   const reposNode = doc.get("repos", true);
 
-  if (!YAML.isSeq(reposNode)) {
+  if (!YAML.isMap(reposNode) || !reposNode.has(name)) {
     throw new Error(`Repository "${name}" not found in ${CONFIG_FILENAME}.`);
   }
 
-  const index = reposNode.items.findIndex(
-    (item) => YAML.isMap(item) && item.get("name") === name
-  );
+  reposNode.delete(name);
 
-  if (index === -1) {
-    throw new Error(`Repository "${name}" not found in ${CONFIG_FILENAME}.`);
+  if (reposNode.items.length === 0) {
+    reposNode.flow = true;
   }
 
-  reposNode.items.splice(index, 1);
   const nextYaml = doc.toString({ indent: 2, lineWidth: 100 });
   const validated = parseConfigYaml(nextYaml);
   await writeFile(configPath, nextYaml, "utf-8");

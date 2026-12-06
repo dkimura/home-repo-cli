@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -12,10 +13,12 @@ import path from "node:path";
 
 import { runAdd } from "../src/commands/add.ts";
 import { runDocsGenerate } from "../src/commands/docs.ts";
+import { collectDoctorReport } from "../src/commands/doctor.ts";
 import { runInit } from "../src/commands/init.ts";
+import { collectPreflightReport } from "../src/commands/preflight.ts";
 import { collectStatus } from "../src/commands/status.ts";
 import { runSync } from "../src/commands/sync.ts";
-import { runGit } from "../src/core/git.ts";
+import { pullFastForward, runGit } from "../src/core/git.ts";
 
 interface SeededRepo {
   bareDir: string;
@@ -280,6 +283,142 @@ describe("sync edge cases", () => {
       const agents = await readFile(path.join(homeDir, "AGENTS.md"), "utf-8");
       expect(agents).toContain("billing-api");
       expect(agents).toContain("storefront-web");
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
+
+  test("detects origin mismatch across add, sync, preflight, and doctor", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "home-repo-origin-"));
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const repoA = await createSeededRepo(remotesDir, "repo-a");
+      const repoB = await createSeededRepo(remotesDir, "repo-b");
+
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd(repoA.bareDir, { cwd: homeDir, sync: true });
+
+      const cloneDir = path.join(homeDir, "repos/repo-a");
+      await runGit(["remote", "set-url", "origin", repoB.bareDir], cloneDir);
+
+      const syncSummary = await runSync({ cwd: homeDir });
+      expect(syncSummary.hasErrors).toBe(true);
+      expect(syncSummary.repos[0]?.action).toBe("failed");
+      expect(syncSummary.repos[0]?.detail).toContain("origin mismatch");
+
+      const preflight = await collectPreflightReport({
+        cwd: homeDir,
+        fetch: true,
+      });
+
+      expect(preflight.ok).toBe(false);
+      expect(
+        preflight.checks.find((c) => c.target === "repo-a")?.severity
+      ).toBe("error");
+      expect(
+        preflight.checks
+          .find((c) => c.target === "repo-a")
+          ?.reasons.some((r) => r.includes("origin mismatch"))
+      ).toBe(true);
+
+      const doctor = await collectDoctorReport({ cwd: homeDir });
+      expect(
+        doctor.checks.find((c) => c.name === "repo-origins")?.severity
+      ).toBe("warn");
+
+      let addMismatchErr: string | null = null;
+
+      try {
+        await runAdd(repoB.bareDir, {
+          cwd: homeDir,
+          name: "conflict-add",
+          path: "repo-a",
+          sync: true,
+        });
+      } catch (error) {
+        addMismatchErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(addMismatchErr).toContain("Duplicate repository target path");
+
+      await runGit(["clone", repoA.bareDir, path.join(homeDir, "repos/stray")]);
+
+      let existingOriginErr: string | null = null;
+
+      try {
+        await runAdd(repoB.bareDir, {
+          cwd: homeDir,
+          name: "stray",
+          sync: true,
+        });
+      } catch (error) {
+        existingOriginErr =
+          error instanceof Error ? error.message : String(error);
+      }
+
+      expect(existingOriginErr).toContain("does not match");
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
+
+  test("pullFastForward distinguishes up-to-date from pulled, surfaces corrupted repo as failed, and runGit enforces timeout", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "home-repo-ff-"));
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const svc = await createSeededRepo(remotesDir, "svc");
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd(svc.bareDir, { cwd: homeDir, sync: true });
+
+      const upToDate = await runSync({ cwd: homeDir, pull: true });
+      expect(upToDate.hasErrors).toBe(false);
+      expect(upToDate.repos[0]?.action).toBe("up-to-date");
+
+      const cloneDir = path.join(homeDir, "repos/svc");
+      await writeFile(path.join(cloneDir, ".git/HEAD"), "corrupted\n", "utf-8");
+
+      const failedPull = await pullFastForward(cloneDir);
+      expect(failedPull.status).toBe("failed");
+
+      const slowHelper = path.join(sandbox, "slow-upload-pack.mjs");
+      await writeFile(
+        slowHelper,
+        `#!${process.execPath}\nsetTimeout(() => {}, 10_000);\n`,
+        "utf-8"
+      );
+      await chmod(slowHelper, 0o755);
+
+      let timeoutErr: string | null = null;
+
+      try {
+        await runGit(
+          [
+            "clone",
+            "--upload-pack",
+            slowHelper,
+            svc.bareDir,
+            path.join(sandbox, "timeout-clone"),
+          ],
+          undefined,
+          { timeoutMs: 100 }
+        );
+      } catch (error) {
+        timeoutErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(timeoutErr).toContain("Command timed out after 100ms");
     } finally {
       await rm(sandbox, { force: true, recursive: true });
     }

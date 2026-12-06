@@ -94,7 +94,7 @@ describe("home-repo end-to-end workflow", () => {
       ).toBe("skipped");
       expect(
         pullSummary.repos.find((r) => r.name === "payments-api")?.action
-      ).toBe("pulled");
+      ).toBe("up-to-date");
 
       await runRemove("storefront", {
         cwd: homeDir,

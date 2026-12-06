@@ -9,16 +9,19 @@ import {
   appendReposToConfigFile,
   getRepoRelativePath,
   loadConfig,
+  resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import { cloneRepo, getOriginUrl, isGitRepo } from "../core/git.ts";
 import { syncGitignore } from "../core/gitignore.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
 import {
+  areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
   inferRepoNameFromUrl,
   isInsideOrSameDir,
+  normalizeGitUrl,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
@@ -90,16 +93,13 @@ export const runAdopt = async (options: AdoptOptions) => {
   }
 
   let config = await loadConfig(rootDir);
-  const reposDirPath = resolveSafePath(rootDir, config.settings.reposDir);
+  const reposDirPath = resolveSafePath(rootDir, config.reposDir);
 
   const registeredTopDirs = new Set(
     config.repos.map((repo) => {
       const rel = getRepoRelativePath(config, repo);
 
-      const under = path.posix.relative(
-        toPosixPath(config.settings.reposDir),
-        rel
-      );
+      const under = path.posix.relative(toPosixPath(config.reposDir), rel);
 
       return under.split("/")[0] ?? repo.name;
     })
@@ -136,9 +136,7 @@ export const runAdopt = async (options: AdoptOptions) => {
       return {
         originUrl,
         dirName: entry.name,
-        relPath: toPosixPath(
-          path.posix.join(config.settings.reposDir, entry.name)
-        ),
+        relPath: toPosixPath(path.posix.join(config.reposDir, entry.name)),
       };
     })
   );
@@ -195,7 +193,7 @@ export const runAdopt = async (options: AdoptOptions) => {
     await applyDocsChanges(docChanges);
   }
 
-  printAdoptResults(results, config.settings.reposDir, dryRun, options.json);
+  printAdoptResults(results, config.reposDir, dryRun, options.json);
 
   return results;
 };
@@ -321,7 +319,8 @@ const classifyExternalRepos = (
   config: HomeRepoConfig,
   options: ImportOptions
 ) => {
-  const existingUrls = new Set(config.repos.map((r) => r.url));
+  const existingUrls = new Set(config.repos.map((r) => normalizeGitUrl(r.url)));
+
   const seenBatchNames = new Set(config.repos.map((r) => r.name));
   const items: DiscoveredExternalRepo[] = [];
   const toImport: RepoEntry[] = [];
@@ -336,8 +335,9 @@ const classifyExternalRepos = (
       });
     } else {
       const name = inferRepoNameFromUrl(row.originUrl);
+      const normalizedOrigin = normalizeGitUrl(row.originUrl);
 
-      if (existingUrls.has(row.originUrl)) {
+      if (existingUrls.has(normalizedOrigin)) {
         items.push({
           name,
           sourcePath: row.sourcePath,
@@ -354,7 +354,7 @@ const classifyExternalRepos = (
         });
       } else {
         seenBatchNames.add(name);
-        existingUrls.add(row.originUrl);
+        existingUrls.add(normalizedOrigin);
 
         const entry: RepoEntry = {
           name,
@@ -447,12 +447,25 @@ const applyImportedRepos = async (
   if (shouldClone) {
     const cloneOutcomes = await mapWithConcurrency(
       toImport,
-      config.settings.concurrency,
+      resolveDefaultConcurrency(),
       async (entry) => {
         const relPath = getRepoRelativePath(config, entry);
         const targetDir = resolveSafePath(rootDir, relPath);
 
         if (await isGitRepo(targetDir)) {
+          const existingOrigin = await getOriginUrl(targetDir);
+
+          if (
+            existingOrigin === null ||
+            !areGitUrlsEquivalent(existingOrigin, entry.url)
+          ) {
+            return {
+              error: `existing repository at ${relPath} has mismatched origin "${existingOrigin ?? "none"}" (expected "${entry.url}")`,
+              name: entry.name,
+              ok: false,
+            };
+          }
+
           return { name: entry.name, ok: true };
         }
 
@@ -546,7 +559,7 @@ export const runImport = async (options: ImportOptions) => {
     ));
   }
 
-  printImportResults(items, options, config.settings.reposDir, hasErrors);
+  printImportResults(items, options, config.reposDir, hasErrors);
 
   if (hasErrors) {
     process.exitCode = 1;

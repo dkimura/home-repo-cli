@@ -1,5 +1,6 @@
 import { access } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const CONFIG_FILENAME = "home-repo.yaml";
 
@@ -33,6 +34,12 @@ export const stripLeadingChar = (value: string, char: string) => {
  * Convert a path to POSIX separators (for Markdown links and .gitignore entries).
  */
 export const toPosixPath = (p: string) => p.split(path.sep).join("/");
+
+/**
+ * Normalize a relative path to canonical POSIX form without trailing slashes.
+ */
+export const normalizeRelativePosixPath = (relativePath: string) =>
+  stripTrailingChar(path.posix.normalize(toPosixPath(relativePath)), "/");
 
 /**
  * Validate that a relative path does not escape its base directory.
@@ -139,3 +146,131 @@ export const inferRepoNameFromUrl = (url: string) => {
 
   return last;
 };
+
+const DEFAULT_PROTOCOL_PORTS = new Map<string, string>([
+  ["git:", "9418"],
+  ["http:", "80"],
+  ["https:", "443"],
+  ["ssh:", "22"],
+]);
+
+const stripDotGitSuffix = (repoPath: string) =>
+  repoPath.endsWith(".git") ? repoPath.slice(0, -4) : repoPath;
+
+const normalizeSchemeGitUrl = (trimmed: string) => {
+  try {
+    const parsed = new URL(trimmed);
+
+    if (parsed.protocol === "file:") {
+      const fsPath = path.resolve(fileURLToPath(parsed));
+
+      return `local:${toPosixPath(stripTrailingChar(fsPath, "/"))}`;
+    }
+
+    const defaultPort = DEFAULT_PROTOCOL_PORTS.get(parsed.protocol);
+
+    if (defaultPort === undefined || parsed.hostname === "") {
+      return null;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+
+    const portSuffix =
+      parsed.port !== "" && parsed.port !== defaultPort
+        ? `:${parsed.port}`
+        : "";
+
+    const rawPath = stripLeadingChar(
+      stripTrailingChar(parsed.pathname, "/"),
+      "/"
+    );
+
+    const cleanPath = stripDotGitSuffix(rawPath);
+
+    if (cleanPath === "") {
+      return null;
+    }
+
+    return `remote:${host}${portSuffix}/${cleanPath}`;
+  } catch {
+    return null;
+  }
+};
+
+const normalizeScpGitUrl = (trimmed: string) => {
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../")
+  ) {
+    return null;
+  }
+
+  const colonIdx = trimmed.indexOf(":");
+
+  if (colonIdx <= 1) {
+    return null;
+  }
+
+  const hostPart = trimmed.slice(0, colonIdx);
+
+  if (hostPart.includes("/")) {
+    return null;
+  }
+
+  const atIdx = hostPart.lastIndexOf("@");
+
+  const host = (
+    atIdx === -1 ? hostPart : hostPart.slice(atIdx + 1)
+  ).toLowerCase();
+
+  if (host === "" || !/^[a-z0-9.-]+$/u.test(host)) {
+    return null;
+  }
+
+  const rawPath = stripLeadingChar(
+    stripTrailingChar(trimmed.slice(colonIdx + 1), "/"),
+    "/"
+  );
+
+  const cleanPath = stripDotGitSuffix(rawPath);
+
+  if (cleanPath === "") {
+    return null;
+  }
+
+  return `remote:${host}/${cleanPath}`;
+};
+
+/**
+ * Normalize a git remote URL or local path into a canonical comparison key.
+ */
+export const normalizeGitUrl = (rawUrl: string) => {
+  const trimmed = rawUrl.trim();
+
+  if (trimmed.includes("://")) {
+    const normalized = normalizeSchemeGitUrl(trimmed);
+
+    if (normalized !== null) {
+      return normalized;
+    }
+  } else {
+    const scp = normalizeScpGitUrl(trimmed);
+
+    if (scp !== null) {
+      return scp;
+    }
+  }
+
+  const resolved = path.isAbsolute(trimmed)
+    ? path.resolve(trimmed)
+    : path.posix.normalize(toPosixPath(trimmed));
+
+  return `local:${toPosixPath(stripTrailingChar(resolved, "/"))}`;
+};
+
+/**
+ * Compare two git remote URLs or local paths for canonical equivalence.
+ */
+export const areGitUrlsEquivalent = (urlA: string, urlB: string) =>
+  normalizeGitUrl(urlA) === normalizeGitUrl(urlB);

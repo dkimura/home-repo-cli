@@ -22,7 +22,12 @@ import {
   toPosixPath,
 } from "../utils/paths.ts";
 import type { HomeRepoConfig, RepoEntry } from "./config.ts";
-import { assertKnownRepos, getRepoRelativePath } from "./config.ts";
+import {
+  assertKnownRepos,
+  DEFAULT_SKILLS_SOURCE_DIR,
+  getRepoRelativePath,
+  resolveDefaultConcurrency,
+} from "./config.ts";
 import {
   MANAGED_COPY_MARKER,
   parseFrontmatter,
@@ -163,7 +168,7 @@ export const getSkillScanDirs = (config: HomeRepoConfig) => {
   const dirs: string[] = [];
 
   for (const candidate of [
-    config.skills.source,
+    DEFAULT_SKILLS_SOURCE_DIR,
     ...DEFAULT_SKILL_SCAN_DIRS,
     ...config.skills.targets,
   ]) {
@@ -751,11 +756,8 @@ const inspectSingleExistingHomeSkill = async (
   }
 };
 
-const inspectExistingHomeSkills = async (
-  rootDir: string,
-  config: HomeRepoConfig
-) => {
-  const sourceDir = resolveSafePath(rootDir, config.skills.source);
+const inspectExistingHomeSkills = async (rootDir: string) => {
+  const sourceDir = resolveSafePath(rootDir, DEFAULT_SKILLS_SOURCE_DIR);
 
   let entries: Dirent[];
 
@@ -1189,16 +1191,16 @@ export const importSkillsFromRepos = async (
       ? config.repos.filter((repo) => repoFilter.has(repo.name))
       : config.repos;
 
-  const destination = toPosixPath(config.skills.source);
+  const destination = toPosixPath(DEFAULT_SKILLS_SOURCE_DIR);
   const scanDirs = getSkillScanDirs(config);
 
   const [repoScanResults, existingHome] = await Promise.all([
     mapWithConcurrency(
       targetRepos,
-      config.settings.concurrency,
+      resolveDefaultConcurrency(),
       async (repo) => await scanRepoForSkills(rootDir, config, repo, scanDirs)
     ),
-    inspectExistingHomeSkills(rootDir, config),
+    inspectExistingHomeSkills(rootDir),
   ]);
 
   const scannedRepos: string[] = [];
@@ -1240,7 +1242,7 @@ export const importSkillsFromRepos = async (
   if (apply && candidateEntries.length > 0) {
     const homeSourceDir = await assertSafeDestinationDir(
       rootDir,
-      config.skills.source
+      DEFAULT_SKILLS_SOURCE_DIR
     );
 
     const copyErrors = await Promise.all(

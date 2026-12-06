@@ -9,7 +9,7 @@ Keep your shared skills, `AGENTS.md` / `CLAUDE.md`, and cross-repo docs in one H
 - **Declarative manifest (`home-repo.yaml`)**: Single source of truth for child repos, areas, agent docs, and shared skills.
 - **Sandbox-friendly layout**: Clones all child repos under `repos/` (configurable) and manages `.gitignore` blocks automatically.
 - **Non-destructive doc generation**: Updates only the `<!-- home-repo:other-repos:start -->` ... `<!-- home-repo:other-repos:end -->` section in `AGENTS.md`, plus `CLAUDE.md` (`pointer`, `mirror`, or `symlink` mode).
-- **Progressive disclosure**: Automatically splits pointers into per-area files under `docs/areas/<area>.md` once repo count exceeds `progressiveDisclosureThreshold` (default: 20), and cleans up stale generated files.
+- **Progressive disclosure**: Automatically splits pointers into per-area files under `docs/areas/<area>.md` once repo count exceeds 20, and cleans up stale generated files.
 - **Shared skills management**: Discovers `skills/<name>/SKILL.md`, validates frontmatter and unique names, imports existing skills from cloned child repos (`skills import`), and syncs to agent harness targets (`.claude/skills`, `.agents/skills`) via relative symlinks or copy mode without touching unmanaged external skills.
 - **Safe git sync & diagnostics**: `sync` defaults to `fetch --prune` (`--pull` only fast-forwards clean repos); `doctor` audits git, config, `.gitignore`, docs, unregistered dirs, skills, and broken symlinks.
 
@@ -31,9 +31,8 @@ home-repo init
 
 # Register a child repository (clones into repos/ and updates AGENTS.md)
 home-repo add git@github.com:acme/storefront.git \
-  --desc "Next.js customer storefront" \
-  --area storefront \
-  --hint "Read its AGENTS.md before changing it."
+  --desc "Next.js customer storefront. Read its AGENTS.md before changing it." \
+  --area storefront
 
 # Sync all child repos, .gitignore, agent docs, and shared skills
 home-repo sync
@@ -50,7 +49,7 @@ home-repo doctor
 | Command | Description |
 | --- | --- |
 | `home-repo init [--no-claude] [--force]` | Initialize `home-repo.yaml`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, and `skills/` |
-| `home-repo add <url> [options]` | Add a child repo (`--name`, `--desc`, `--area`, `--hint`, `--branch`, `--path`, `--no-sync`) |
+| `home-repo add <url> [options]` | Add a child repo (`--name`, `--desc`, `--area`, `--branch`, `--path`, `--no-sync`) |
 | `home-repo adopt [--area <name>] [--dry-run] [--json]` | Register unregistered git repos already present under `repos/` |
 | `home-repo import --from <dir> [--apply] [--no-clone] [--json]` | Scan an existing directory (e.g. `ghq` root) and import repos into `repos/` |
 | `home-repo remove <name> [--delete-files] [--force]` | Remove a child repo from manifest (blocks deleting dirty/unpushed clones unless `--force`) |
@@ -67,42 +66,46 @@ home-repo doctor
 
 ## Manifest Example (`home-repo.yaml`)
 
+All top-level keys are optional. `home-repo init` starts with just:
+
 ```yaml
-version: 1
+repos: {}
+```
 
-settings:
-  reposDir: repos
-  areasDir: docs/areas
-  progressiveDisclosureThreshold: 20
-  concurrency: 4
+Typical manifest (use a plain URL string when no extra fields are needed):
 
-agentFiles:
-  primary: AGENTS.md
-  claude:
-    enabled: true
-    mode: pointer # "pointer" | "mirror" | "symlink"
+```yaml
+repos:
+  storefront:
+    url: git@github.com:acme/storefront.git
+    area: storefront
+    description: Next.js customer storefront. Read its AGENTS.md before changing it.
+  mobile:
+    url: git@github.com:acme/mobile.git
+    area: storefront
+  docs-site: git@github.com:acme/docs-site.git
+```
 
+Optional overrides (only write what differs from defaults):
+
+```yaml
+reposDir: repos # default: "repos"
+claude: pointer # "pointer" (default) | "mirror" | "symlink" | false
 skills:
-  source: skills
+  mode: symlink # "symlink" (default) | "copy"
   targets:
     - .claude/skills
     - .agents/skills
-  mode: symlink # "symlink" | "copy"
-  gitignoreTargets: true
-
-areas:
-  billing:
-    description: Invoices, payments, and tax services
-  storefront:
-    description: Web and mobile customer-facing apps
-
 repos:
-  - name: storefront
+  storefront:
     url: git@github.com:acme/storefront.git
-    description: Next.js customer storefront
     area: storefront
-    hint: Read its AGENTS.md before changing it.
+    description: Next.js customer storefront
+    branch: main
+    path: apps/storefront
 ```
+
+Conventions (not configured in YAML): `AGENTS.md` is the primary agent doc, `docs/areas/` is used for progressive disclosure above 20 repos, `skills/` is the shared skills source directory, and `reposDir` plus `skills.targets` are gitignored automatically. Tune git concurrency with `--concurrency` or `HOME_REPO_CONCURRENCY`.
 
 ## Agent Skill
 

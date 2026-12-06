@@ -4,10 +4,37 @@ import { access, constants, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 
+import { stripTrailingChar } from "../utils/paths.ts";
+
 export interface GitCommandResult {
   stdout: string;
   stderr: string;
 }
+
+export interface RunGitOptions {
+  timeoutMs?: number;
+}
+
+const DEFAULT_GIT_TIMEOUT_MS = 120_000;
+const SIGKILL_GRACE_MS = 2000;
+
+const resolveGitTimeoutMs = (override?: number) => {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+
+  const envVal = process.env.HOME_REPO_GIT_TIMEOUT_MS;
+
+  if (envVal !== undefined && envVal !== "") {
+    const parsed = Math.trunc(Number(envVal));
+
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+
+  return DEFAULT_GIT_TIMEOUT_MS;
+};
 
 const DEFAULT_GIT_SEARCH_DIRS = [
   "/opt/homebrew/bin",
@@ -52,8 +79,32 @@ const resolveGitExecutable = async () => {
   return found;
 };
 
-export const runGit = async (args: string[], cwd?: string) => {
+const killProcessTree = (
+  child: ReturnType<typeof spawn>,
+  signal: NodeJS.Signals
+) => {
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+
+      return;
+    } catch {
+      child.kill(signal);
+
+      return;
+    }
+  }
+
+  child.kill(signal);
+};
+
+export const runGit = async (
+  args: string[],
+  cwd?: string,
+  options?: RunGitOptions
+) => {
   const gitBin = await resolveGitExecutable();
+  const timeoutMs = resolveGitTimeoutMs(options?.timeoutMs);
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -67,14 +118,49 @@ export const runGit = async (args: string[], cwd?: string) => {
   const child = spawn(gitBin, args, {
     cwd,
     env,
+    detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  const [stdout, stderr, exitTuple] = await Promise.all([
-    text(child.stdout),
-    text(child.stderr),
-    once(child, "close"),
-  ]);
+  let timedOut = false;
+  let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    killProcessTree(child, "SIGTERM");
+
+    forceKillTimer = setTimeout(() => {
+      killProcessTree(child, "SIGKILL");
+    }, SIGKILL_GRACE_MS);
+
+    forceKillTimer.unref();
+  }, timeoutMs);
+
+  timeoutTimer.unref();
+
+  let stdout = "";
+  let stderr = "";
+  let exitTuple: unknown[];
+
+  try {
+    [stdout, stderr, exitTuple] = await Promise.all([
+      text(child.stdout),
+      text(child.stderr),
+      once(child, "close"),
+    ]);
+  } finally {
+    clearTimeout(timeoutTimer);
+
+    if (forceKillTimer !== undefined) {
+      clearTimeout(forceKillTimer);
+    }
+  }
+
+  if (timedOut) {
+    throw new Error(
+      `Command timed out after ${timeoutMs}ms: git ${args.join(" ")}`
+    );
+  }
 
   const exitCode: unknown = exitTuple[0];
 
@@ -278,14 +364,60 @@ export const getRepoStatus = async (repoDir: string) => {
   }
 };
 
+export interface IgnoredFilesCheck {
+  files: string[];
+  error?: string;
+}
+
+export const listIgnoredFiles = async (repoDir: string) => {
+  if (!(await isGitRepo(repoDir))) {
+    return { files: [] } satisfies IgnoredFilesCheck;
+  }
+
+  try {
+    const { stdout } = await runGit(
+      ["status", "--porcelain=v1", "--ignored=matching", "-uall", "-z"],
+      repoDir
+    );
+
+    const files: string[] = [];
+
+    for (const entry of stdout.split("\0")) {
+      if (entry.startsWith("!! ")) {
+        const rel = stripTrailingChar(entry.slice(3), "/");
+
+        if (rel !== "") {
+          files.push(rel);
+        }
+      }
+    }
+
+    return { files } satisfies IgnoredFilesCheck;
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      files: [],
+    } satisfies IgnoredFilesCheck;
+  }
+};
+
 export type PullResult =
   | { status: "pulled" }
+  | { status: "up-to-date" }
   | { status: "skipped-dirty" }
   | { status: "skipped-no-upstream" }
-  | { status: "skipped-diverged"; message: string };
+  | { status: "skipped-diverged"; message: string }
+  | { status: "failed"; message: string };
+
+const NON_FF_ERROR_RE =
+  /not possible to fast-forward|cannot fast-forward|diverg/iu;
 
 export const pullFastForward = async (repoDir: string) => {
   const status = await getRepoStatus(repoDir);
+
+  if (status.error !== undefined && status.error !== "") {
+    return { message: status.error, status: "failed" } satisfies PullResult;
+  }
 
   if (status.dirty) {
     return { status: "skipped-dirty" } satisfies PullResult;
@@ -295,13 +427,28 @@ export const pullFastForward = async (repoDir: string) => {
     return { status: "skipped-no-upstream" } satisfies PullResult;
   }
 
+  if (status.behind === 0) {
+    return { status: "up-to-date" } satisfies PullResult;
+  }
+
+  if (status.ahead > 0) {
+    return {
+      message: "local branch has diverged from upstream",
+      status: "skipped-diverged",
+    } satisfies PullResult;
+  }
+
   try {
-    await runGit(["pull", "--ff-only"], repoDir);
+    await runGit(["merge", "--ff-only", "@{u}"], repoDir);
 
     return { status: "pulled" } satisfies PullResult;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
 
-    return { message, status: "skipped-diverged" } satisfies PullResult;
+    if (NON_FF_ERROR_RE.test(message)) {
+      return { message, status: "skipped-diverged" } satisfies PullResult;
+    }
+
+    return { message, status: "failed" } satisfies PullResult;
   }
 };

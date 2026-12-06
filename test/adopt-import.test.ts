@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { runAdd } from "../src/commands/add.ts";
 import { runAdopt, runImport } from "../src/commands/adopt.ts";
 import { runInit } from "../src/commands/init.ts";
 import { loadConfig } from "../src/core/config.ts";
@@ -110,6 +111,44 @@ describe("adopt and import commands", () => {
       expect(await isGitRepo(path.join(homeDir, "repos/svc-beta"))).toBe(true);
       const configAfterApply = await loadConfig(homeDir);
       expect(configAfterApply.repos).toHaveLength(2);
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
+
+  test("import recognizes SSH and HTTPS variants of the same repository as already-registered", async () => {
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-import-url-norm-")
+    );
+
+    try {
+      const ghqRepo = path.join(sandbox, "ghq/github.com/acme/storefront");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(ghqRepo, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      await runGit(["init"], ghqRepo);
+      await runGit(
+        ["remote", "add", "origin", "https://github.com/acme/storefront"],
+        ghqRepo
+      );
+
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd("git@github.com:acme/storefront.git", {
+        cwd: homeDir,
+        sync: false,
+      });
+
+      const preview = await runImport({
+        clone: false,
+        cwd: homeDir,
+        from: path.join(sandbox, "ghq"),
+        maxDepth: 4,
+      });
+
+      expect(preview).toHaveLength(1);
+      expect(preview[0]?.status).toBe("already-registered");
     } finally {
       await rm(sandbox, { force: true, recursive: true });
     }

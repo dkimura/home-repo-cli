@@ -16,7 +16,12 @@ import {
   toPosixPath,
 } from "../utils/paths.ts";
 import type { HomeRepoConfig, RepoEntry } from "./config.ts";
-import { getRepoRelativePath } from "./config.ts";
+import {
+  DEFAULT_AREAS_DIR,
+  DEFAULT_PRIMARY_AGENT_DOC,
+  getRepoRelativePath,
+  PROGRESSIVE_DISCLOSURE_THRESHOLD,
+} from "./config.ts";
 
 export const DOCS_START_MARKER = "<!-- home-repo:other-repos:start -->";
 export const DOCS_END_MARKER = "<!-- home-repo:other-repos:end -->";
@@ -34,14 +39,11 @@ export const formatRepoPointerLine = (
       ? ` (${repo.description})`
       : "";
 
-  const hintPart =
-    repo.hint !== undefined && repo.hint !== "" ? ` ${repo.hint}` : "";
-
-  return `- **${repo.name}**${descPart}: \`${relPath}\`. Clone from \`${repo.url}\` if missing.${hintPart}`;
+  return `- **${repo.name}**${descPart}: \`${relPath}\`. Clone from \`${repo.url}\` if missing.`;
 };
 
 export const isProgressiveDisclosureActive = (config: HomeRepoConfig) =>
-  config.repos.length > config.settings.progressiveDisclosureThreshold;
+  config.repos.length > PROGRESSIVE_DISCLOSURE_THRESHOLD;
 
 const groupReposByArea = (config: HomeRepoConfig) => {
   const groups = new Map<string, RepoEntry[]>();
@@ -79,25 +81,18 @@ export const renderOtherReposSection = (config: HomeRepoConfig) => {
     const groups = groupReposByArea(config);
 
     const areasDirPosix = stripTrailingChar(
-      toPosixPath(config.settings.areasDir),
+      toPosixPath(DEFAULT_AREAS_DIR),
       "/"
     );
 
     for (const [area, repos] of groups.entries()) {
-      const areaMeta = config.areas[area];
-
-      const descPart =
-        areaMeta?.description !== undefined && areaMeta.description !== ""
-          ? ` (${areaMeta.description})`
-          : "";
-
       const areaLink = `${areasDirPosix}/${area}.md`;
 
       const countLabel =
         repos.length === 1 ? "1 repo" : `${repos.length} repos`;
 
       lines.push(
-        `- **${area}**${descPart}: see [${areaLink}](${areaLink}) (${countLabel})`
+        `- **${area}**: see [${areaLink}](${areaLink}) (${countLabel})`
       );
     }
   } else {
@@ -116,12 +111,7 @@ export const renderAreaFileContent = (
   area: string,
   repos: readonly RepoEntry[]
 ) => {
-  const areaMeta = config.areas[area];
   const lines: string[] = [GENERATED_AREA_HEADER, `# ${area} Repos`, ""];
-
-  if (areaMeta?.description !== undefined && areaMeta.description !== "") {
-    lines.push(areaMeta.description, "");
-  }
 
   for (const repo of repos) {
     lines.push(formatRepoPointerLine(config, repo));
@@ -318,7 +308,7 @@ const planClaudeFileChange = async (
   const claudeRel = "CLAUDE.md";
   const claudePath = resolveSafePath(rootDir, claudeRel);
 
-  if (config.agentFiles.claude.mode === "symlink") {
+  if (config.claude === "symlink") {
     return await planClaudeSymlinkChange(
       claudePath,
       claudeRel,
@@ -341,7 +331,7 @@ const planClaudeFileChange = async (
     : await readFileOrNull(claudePath);
 
   const nextClaude =
-    config.agentFiles.claude.mode === "mirror"
+    config.claude === "mirror"
       ? updateMarkedSection(existingClaude, otherReposSection, "Home Repo")
       : renderClaudePointerContent(existingClaude, primaryRel);
 
@@ -363,7 +353,7 @@ export const planDocsChanges = async (
   const changes: PlannedDocChange[] = [];
   const otherReposSection = renderOtherReposSection(config);
 
-  const primaryRel = toPosixPath(config.agentFiles.primary);
+  const primaryRel = toPosixPath(DEFAULT_PRIMARY_AGENT_DOC);
   const primaryPath = resolveSafePath(rootDir, primaryRel);
   const existingPrimary = await readFileOrNull(primaryPath);
 
@@ -382,7 +372,7 @@ export const planDocsChanges = async (
 
   const claudeRel = "CLAUDE.md";
 
-  if (config.agentFiles.claude.enabled && primaryRel !== claudeRel) {
+  if (config.claude !== false && primaryRel !== claudeRel) {
     changes.push(
       await planClaudeFileChange(
         rootDir,
@@ -394,10 +384,7 @@ export const planDocsChanges = async (
     );
   }
 
-  const areasDirRel = stripTrailingChar(
-    toPosixPath(config.settings.areasDir),
-    "/"
-  );
+  const areasDirRel = stripTrailingChar(toPosixPath(DEFAULT_AREAS_DIR), "/");
 
   const areasDirPath = resolveSafePath(rootDir, areasDirRel);
   const expectedAreaFiles = new Set<string>();
@@ -411,6 +398,16 @@ export const planDocsChanges = async (
         const abs = resolveSafePath(rootDir, rel);
         expectedAreaFiles.add(abs);
         const existingArea = await readFileOrNull(abs);
+
+        if (
+          existingArea !== null &&
+          !existingArea.startsWith(GENERATED_AREA_HEADER)
+        ) {
+          throw new Error(
+            `Refusing to overwrite non-generated area doc "${rel}". Move custom notes elsewhere, remove the file, or add "${GENERATED_AREA_HEADER}" at the top to let home-repo manage it.`
+          );
+        }
+
         const nextArea = renderAreaFileContent(config, area, repos);
 
         return {

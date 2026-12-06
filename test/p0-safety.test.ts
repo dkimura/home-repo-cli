@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -116,6 +123,134 @@ describe("P0 safety guards", () => {
 
       const config = await loadConfig(homeDir);
       expect(config.repos).toHaveLength(0);
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
+
+  test("remove --delete-files blocks ignored secret files and origin mismatch unless --force, while allowing harmless ignored files", async () => {
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-rm-secrets-")
+    );
+
+    try {
+      const remotesDir = path.join(sandbox, "remotes");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(remotesDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+
+      const bareA = await createSeededBareRepo(remotesDir, "secret-svc");
+      const bareB = await createSeededBareRepo(remotesDir, "other-svc");
+      const bareClean = await createSeededBareRepo(remotesDir, "clean-svc");
+
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd(bareA, { cwd: homeDir, sync: true });
+      await runAdd(bareClean, { cwd: homeDir, sync: true });
+
+      const secretClone = path.join(homeDir, "repos/secret-svc");
+      await writeFile(
+        path.join(secretClone, ".gitignore"),
+        ".env\nnode_modules/\n",
+        "utf-8"
+      );
+      await runGit(["config", "user.email", "test@example.com"], secretClone);
+      await runGit(["config", "user.name", "Test User"], secretClone);
+      await runGit(["add", ".gitignore"], secretClone);
+      await runGit(["commit", "-m", "Add gitignore"], secretClone);
+      await runGit(["push", "origin", "HEAD"], secretClone);
+      await writeFile(
+        path.join(secretClone, ".env"),
+        "API_KEY=supersecret\n",
+        "utf-8"
+      );
+
+      const secretErr = await captureErrorMessage(async () => {
+        await runRemove("secret-svc", { cwd: homeDir, deleteFiles: true });
+      });
+
+      expect(secretErr).toContain("ignored local secret/config files");
+      expect(secretErr).toContain(".env");
+      expect(await pathExists(secretClone)).toBe(true);
+
+      await rm(path.join(secretClone, ".env"));
+      await runGit(["remote", "set-url", "origin", bareB], secretClone);
+
+      const originErr = await captureErrorMessage(async () => {
+        await runRemove("secret-svc", { cwd: homeDir, deleteFiles: true });
+      });
+
+      expect(originErr).toContain("origin mismatch");
+      expect(await pathExists(secretClone)).toBe(true);
+
+      const cleanClone = path.join(homeDir, "repos/clean-svc");
+      await writeFile(
+        path.join(cleanClone, ".gitignore"),
+        "node_modules/\n.env.example\n",
+        "utf-8"
+      );
+      await runGit(["config", "user.email", "test@example.com"], cleanClone);
+      await runGit(["config", "user.name", "Test User"], cleanClone);
+      await runGit(["add", ".gitignore"], cleanClone);
+      await runGit(["commit", "-m", "Ignore deps"], cleanClone);
+      await runGit(["push", "origin", "HEAD"], cleanClone);
+      await mkdir(path.join(cleanClone, "node_modules/pkg"), {
+        recursive: true,
+      });
+      await writeFile(
+        path.join(cleanClone, "node_modules/pkg/index.js"),
+        "module.exports = 1;\n",
+        "utf-8"
+      );
+      await writeFile(
+        path.join(cleanClone, ".env.example"),
+        "API_KEY=\n",
+        "utf-8"
+      );
+
+      await runRemove("clean-svc", { cwd: homeDir, deleteFiles: true });
+      expect(await pathExists(cleanClone)).toBe(false);
+    } finally {
+      await rm(sandbox, { force: true, recursive: true });
+    }
+  });
+
+  test("remove --delete-files refuses symlink escape outside Home Repo even with --force", async () => {
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-rm-symlink-")
+    );
+
+    try {
+      const outsideDir = path.join(sandbox, "outside-repos");
+      const externalCheckout = path.join(outsideDir, "important");
+      const homeDir = path.join(sandbox, "my-home");
+
+      await mkdir(externalCheckout, { recursive: true });
+      await writeFile(
+        path.join(externalCheckout, "keep.txt"),
+        "do-not-delete\n",
+        "utf-8"
+      );
+      await mkdir(homeDir, { recursive: true });
+      await runInit({ claude: false, cwd: homeDir });
+      await runAdd("https://example.com/important.git", {
+        cwd: homeDir,
+        sync: false,
+      });
+      await symlink(outsideDir, path.join(homeDir, "repos"));
+
+      const escapeErr = await captureErrorMessage(async () => {
+        await runRemove("important", {
+          cwd: homeDir,
+          deleteFiles: true,
+          force: true,
+        });
+      });
+
+      expect(escapeErr).toContain("outside Home Repo");
+      expect(await pathExists(path.join(externalCheckout, "keep.txt"))).toBe(
+        true
+      );
     } finally {
       await rm(sandbox, { force: true, recursive: true });
     }

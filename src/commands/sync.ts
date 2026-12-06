@@ -5,11 +5,13 @@ import {
   assertKnownAreas,
   getRepoRelativePath,
   loadConfig,
+  resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../core/docs.ts";
 import {
   cloneRepo,
   fetchRepo,
+  getOriginUrl,
   isGitRepo,
   pullFastForward,
 } from "../core/git.ts";
@@ -18,6 +20,7 @@ import type { SkillSyncAction } from "../core/skills.ts";
 import { syncSkills } from "../core/skills.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
 import {
+  areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
   resolveSafePath,
@@ -35,10 +38,13 @@ export interface SyncOptions {
   cwd?: string;
 }
 
+const UP_TO_DATE_ACTION = "up-to-date" as const;
+
 export const REPO_SYNC_ACTIONS = [
   "cloned",
   "fetched",
   "pulled",
+  UP_TO_DATE_ACTION,
   "skipped",
   "failed",
   "would-clone",
@@ -104,6 +110,17 @@ const syncSingleRepo = async (
       } satisfies RepoSyncOutcome;
     }
 
+    const originUrl = await getOriginUrl(targetDir);
+
+    if (originUrl === null || !areGitUrlsEquivalent(originUrl, repo.url)) {
+      return {
+        relPath,
+        action: "failed",
+        detail: `origin mismatch (expected "${repo.url}", got "${originUrl ?? "none"}")`,
+        name: repo.name,
+      } satisfies RepoSyncOutcome;
+    }
+
     await fetchRepo(targetDir);
 
     if (pull) {
@@ -113,6 +130,14 @@ const syncSingleRepo = async (
         return {
           relPath,
           action: "pulled",
+          name: repo.name,
+        } satisfies RepoSyncOutcome;
+      }
+
+      if (pullRes.status === UP_TO_DATE_ACTION) {
+        return {
+          relPath,
+          action: UP_TO_DATE_ACTION,
           name: repo.name,
         } satisfies RepoSyncOutcome;
       }
@@ -131,6 +156,15 @@ const syncSingleRepo = async (
           relPath,
           action: "fetched",
           detail: "no upstream configured",
+          name: repo.name,
+        } satisfies RepoSyncOutcome;
+      }
+
+      if (pullRes.status === "failed") {
+        return {
+          relPath,
+          action: "failed",
+          detail: pullRes.message,
           name: repo.name,
         } satisfies RepoSyncOutcome;
       }
@@ -297,7 +331,7 @@ export const runSync = async (options: SyncOptions) => {
         prefix,
         pull,
         quiet,
-        concurrency: options.concurrency ?? config.settings.concurrency,
+        concurrency: options.concurrency ?? resolveDefaultConcurrency(),
       })
     : [];
 

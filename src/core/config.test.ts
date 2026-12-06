@@ -4,15 +4,20 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  areGitUrlsEquivalent,
   inferRepoNameFromUrl,
   isSafeRelativePath,
+  normalizeGitUrl,
   resolveSafePath,
 } from "../utils/paths.ts";
 import {
   appendRepoToConfigFile,
   generateConfigJsonSchema,
   homeRepoConfigSchema,
+  parseConfig,
+  parseConfigYaml,
   removeRepoFromConfigFile,
+  renderInitialConfigYaml,
 } from "./config.ts";
 
 describe("paths utilities", () => {
@@ -46,69 +51,157 @@ describe("paths utilities", () => {
       "/workspace/home/repos/app"
     );
   });
+
+  test("normalizeGitUrl and areGitUrlsEquivalent match equivalent SSH, HTTPS, and local URLs", () => {
+    expect(
+      areGitUrlsEquivalent(
+        "git@github.com:acme/storefront.git",
+        "https://github.com/acme/storefront"
+      )
+    ).toBe(true);
+    expect(
+      areGitUrlsEquivalent(
+        "ssh://git@GitHub.com:22/acme/storefront.git",
+        "https://github.com/acme/storefront/"
+      )
+    ).toBe(true);
+    expect(
+      areGitUrlsEquivalent(
+        "ssh://git@github.com:2222/acme/storefront.git",
+        "https://github.com/acme/storefront.git"
+      )
+    ).toBe(false);
+    expect(
+      areGitUrlsEquivalent(
+        "git@github.com:acme/storefront.git",
+        "git@github.com:other/storefront.git"
+      )
+    ).toBe(false);
+    expect(
+      areGitUrlsEquivalent(
+        "file:///workspace/remotes/app.git",
+        "/workspace/remotes/app.git/"
+      )
+    ).toBe(true);
+    expect(normalizeGitUrl("https://github.com/acme/storefront.git")).toBe(
+      "remote:github.com/acme/storefront"
+    );
+  });
 });
 
 describe("homeRepoConfigSchema", () => {
-  test("applies defaults for minimal config", () => {
-    const config = homeRepoConfigSchema.parse({});
-    expect(config.version).toBe(1);
-    expect(config.settings.reposDir).toBe("repos");
-    expect(config.settings.areasDir).toBe("docs/areas");
-    expect(config.settings.progressiveDisclosureThreshold).toBe(20);
-    expect(config.agentFiles.primary).toBe("AGENTS.md");
-    expect(config.agentFiles.claude).toEqual({
-      enabled: true,
-      mode: "pointer",
+  test("applies defaults for minimal config and renders minimal initial YAML", () => {
+    const config = parseConfig({});
+    expect(config.reposDir).toBe("repos");
+    expect(config.claude).toBe("pointer");
+    expect(config.skills).toEqual({
+      mode: "symlink",
+      targets: [".claude/skills", ".agents/skills"],
+    });
+    expect(config.repos).toEqual([]);
+
+    expect(renderInitialConfigYaml()).toBe("repos: {}\n");
+    expect(renderInitialConfigYaml({ enableClaude: false })).toBe(
+      "claude: false\nrepos: {}\n"
+    );
+  });
+
+  test("parses repo URL shorthand, detailed entries, and preserves numeric key declaration order", () => {
+    const rawYaml = [
+      "repos:",
+      "  web: git@github.com:acme/web.git",
+      '  "2024":',
+      "    url: git@github.com:acme/archive-2024.git",
+      "    area: archive",
+      "    description: Archive repo",
+      "  api: git@github.com:acme/api.git",
+      "",
+    ].join("\n");
+
+    const config = parseConfigYaml(rawYaml);
+    expect(config.repos.map((r) => r.name)).toEqual(["web", "2024", "api"]);
+    expect(config.repos[0]).toEqual({
+      name: "web",
+      url: "git@github.com:acme/web.git",
+    });
+    expect(config.repos[1]).toEqual({
+      area: "archive",
+      description: "Archive repo",
+      name: "2024",
+      url: "git@github.com:acme/archive-2024.git",
     });
   });
 
-  test("rejects duplicate repo names and paths", () => {
-    const dupName = homeRepoConfigSchema.safeParse({
-      repos: [
-        { name: "app", url: "https://example.com/a.git" },
-        { name: "app", url: "https://example.com/b.git" },
-      ],
-    });
-
-    expect(dupName.success).toBe(false);
-
+  test("rejects duplicate and overlapping repo target paths", () => {
     const dupPath = homeRepoConfigSchema.safeParse({
-      repos: [
-        { name: "app1", path: "shared", url: "https://example.com/a.git" },
-        { name: "app2", path: "shared", url: "https://example.com/b.git" },
-      ],
+      repos: {
+        app1: { path: "shared", url: "https://example.com/a.git" },
+        app2: { path: "shared", url: "https://example.com/b.git" },
+      },
     });
 
     expect(dupPath.success).toBe(false);
+
+    const normalizedDup = homeRepoConfigSchema.safeParse({
+      repos: {
+        api: "https://example.com/a.git",
+        "api-alias": {
+          path: "team/../api",
+          url: "https://example.com/b.git",
+        },
+      },
+    });
+
+    expect(normalizedDup.success).toBe(false);
+
+    const nestedParentChild = homeRepoConfigSchema.safeParse({
+      repos: {
+        api: "https://example.com/a.git",
+        "api-sub": { path: "api/sub", url: "https://example.com/b.git" },
+      },
+    });
+
+    expect(nestedParentChild.success).toBe(false);
+
+    const nestedChildParent = homeRepoConfigSchema.safeParse({
+      repos: {
+        "api-sub": { path: "api/sub", url: "https://example.com/a.git" },
+        api: "https://example.com/b.git",
+      },
+    });
+
+    expect(nestedChildParent.success).toBe(false);
+
+    const siblingPrefix = homeRepoConfigSchema.safeParse({
+      repos: {
+        api: "https://example.com/a.git",
+        "api-v2": "https://example.com/b.git",
+      },
+    });
+
+    expect(siblingPrefix.success).toBe(true);
   });
 
-  test("rejects unsafe reposDir or repo path", () => {
+  test("rejects unsafe reposDir or repo branch", () => {
     const unsafe = homeRepoConfigSchema.safeParse({
-      settings: { reposDir: "../outside" },
+      reposDir: "../outside",
     });
 
     expect(unsafe.success).toBe(false);
 
     const unsafeBranch = homeRepoConfigSchema.safeParse({
-      repos: [
-        {
+      repos: {
+        app: {
           branch: "--upload-pack=evil",
-          name: "app",
           url: "https://example.com/a.git",
         },
-      ],
+      },
     });
 
     expect(unsafeBranch.success).toBe(false);
   });
 
-  test("rejects unknown keys via strict schema (including typos and removed tags)", () => {
-    const typoSetting = homeRepoConfigSchema.safeParse({
-      settings: { reposdir: "src" },
-    });
-
-    expect(typoSetting.success).toBe(false);
-
+  test("rejects unknown keys via strict schema and guides legacy format migration", () => {
     const unknownRoot = homeRepoConfigSchema.safeParse({
       unknownKey: true,
     });
@@ -116,34 +209,69 @@ describe("homeRepoConfigSchema", () => {
     expect(unknownRoot.success).toBe(false);
 
     const removedTags = homeRepoConfigSchema.safeParse({
-      repos: [
-        {
-          name: "app",
+      repos: {
+        app: {
           tags: ["web"],
           url: "https://example.com/a.git",
         },
-      ],
+      },
     });
 
     expect(removedTags.success).toBe(false);
+
+    const legacyYaml = [
+      "version: 1",
+      "settings:",
+      "  reposDir: repos",
+      "agentFiles:",
+      "  primary: AGENTS.md",
+      "areas:",
+      "  billing:",
+      "    description: Billing",
+      "skills:",
+      "  source: skills",
+      "repos:",
+      "  - name: app",
+      "    url: https://example.com/a.git",
+      "    hint: Read docs",
+      "",
+    ].join("\n");
+
+    let legacyErr = "";
+
+    try {
+      parseConfigYaml(legacyYaml);
+    } catch (error) {
+      legacyErr = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(legacyErr).toContain("Unsupported legacy home-repo.yaml format");
+    expect(legacyErr).toContain('"settings"');
+    expect(legacyErr).toContain('"agentFiles"');
+    expect(legacyErr).toContain('"areas"');
+    expect(legacyErr).toContain('Convert "repos" from a list to a map');
+    expect(legacyErr).toContain('Remove repo "hint"');
   });
 
-  test("appendRepoToConfigFile and removeRepoFromConfigFile preserve YAML comments and key order", async () => {
+  test("appendRepoToConfigFile and removeRepoFromConfigFile preserve YAML comments, key order, and shorthand", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-yaml-"));
 
     try {
       const initialYaml = [
         "# Top-level comment",
-        "version: 1",
-        "settings:",
-        "  # Keep custom reposDir comment",
-        "  reposDir: repos",
-        "repos: []",
+        "# Keep custom reposDir comment",
+        "reposDir: repos",
+        "repos: {}",
         "",
       ].join("\n");
 
       const configPath = path.join(tmpDir, "home-repo.yaml");
       await writeFile(configPath, initialYaml, "utf-8");
+
+      await appendRepoToConfigFile(tmpDir, {
+        name: "simple",
+        url: "https://example.com/simple.git",
+      });
 
       await appendRepoToConfigFile(tmpDir, {
         description: "Demo app",
@@ -154,27 +282,36 @@ describe("homeRepoConfigSchema", () => {
       const afterAdd = await readFile(configPath, "utf-8");
       expect(afterAdd).toContain("# Top-level comment");
       expect(afterAdd).toContain("# Keep custom reposDir comment");
-      expect(afterAdd.indexOf("version: 1")).toBeLessThan(
+      expect(afterAdd).toContain("simple: https://example.com/simple.git");
+      expect(afterAdd).toContain(
+        "demo:\n    url: https://example.com/demo.git"
+      );
+      expect(afterAdd.indexOf("reposDir: repos")).toBeLessThan(
         afterAdd.indexOf("repos:")
       );
-      expect(afterAdd).not.toContain("progressiveDisclosureThreshold");
 
       await removeRepoFromConfigFile(tmpDir, "demo");
+      await removeRepoFromConfigFile(tmpDir, "simple");
 
       const afterRemove = await readFile(configPath, "utf-8");
       expect(afterRemove).toContain("# Top-level comment");
       expect(afterRemove).toContain("# Keep custom reposDir comment");
       expect(afterRemove).not.toContain("https://example.com/demo.git");
+      expect(afterRemove).toContain("repos: {}");
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }
   });
 
-  test("generateConfigJsonSchema emits draft 2020-12 JSON Schema with additionalProperties: false", () => {
+  test("generateConfigJsonSchema emits draft 2020-12 JSON Schema with only the 4 top-level properties", () => {
     const schema = generateConfigJsonSchema();
     expect(schema.$schema).toContain("2020-12");
     expect(schema.additionalProperties).toBe(false);
-    expect(schema.properties).toHaveProperty("repos");
-    expect(schema.properties).toHaveProperty("settings");
+    expect(Object.keys(schema.properties ?? {}).toSorted()).toEqual([
+      "claude",
+      "repos",
+      "reposDir",
+      "skills",
+    ]);
   });
 });

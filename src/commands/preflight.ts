@@ -5,16 +5,19 @@ import {
   assertKnownAreas,
   getRepoRelativePath,
   loadConfig,
+  resolveDefaultConcurrency,
 } from "../core/config.ts";
 import { planDocsChanges } from "../core/docs.ts";
 import {
   fetchRepo,
+  getOriginUrl,
   getRepoStatus,
   hasUnpushedCommits,
   isGitRepo,
 } from "../core/git.ts";
 import { mapWithConcurrency } from "../utils/concurrency.ts";
 import {
+  areGitUrlsEquivalent,
   CONFIG_FILENAME,
   findHomeRepoRoot,
   resolveSafePath,
@@ -44,40 +47,13 @@ export interface PreflightReport {
   checks: PreflightCheck[];
 }
 
-const checkSingleRepo = async (
-  rootDir: string,
-  config: HomeRepoConfig,
+const collectRepoStatusFindings = (
   repo: RepoEntry,
-  shouldFetch: boolean
+  status: Awaited<ReturnType<typeof getRepoStatus>>,
+  unpushed: boolean
 ) => {
-  const relPath = getRepoRelativePath(config, repo);
-  const absPath = resolveSafePath(rootDir, relPath);
-
-  if (!(await isGitRepo(absPath))) {
-    return {
-      reasons: ["not cloned"],
-      severity: "warn",
-      target: repo.name,
-    } satisfies PreflightCheck;
-  }
-
   const errors: string[] = [];
   const warnings: string[] = [];
-
-  if (shouldFetch) {
-    try {
-      await fetchRepo(absPath);
-    } catch (error) {
-      errors.push(
-        `fetch failed: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  const [status, unpushed] = await Promise.all([
-    getRepoStatus(absPath),
-    hasUnpushedCommits(absPath),
-  ]);
 
   if (status.error !== undefined && status.error !== "") {
     errors.push(`git status error: ${status.error}`);
@@ -112,6 +88,57 @@ const checkSingleRepo = async (
   if (status.upstream === undefined || status.upstream === "") {
     warnings.push("no upstream tracking branch");
   }
+
+  return { errors, warnings };
+};
+
+const checkSingleRepo = async (
+  rootDir: string,
+  config: HomeRepoConfig,
+  repo: RepoEntry,
+  shouldFetch: boolean
+) => {
+  const relPath = getRepoRelativePath(config, repo);
+  const absPath = resolveSafePath(rootDir, relPath);
+
+  if (!(await isGitRepo(absPath))) {
+    return {
+      reasons: ["not cloned"],
+      severity: "warn",
+      target: repo.name,
+    } satisfies PreflightCheck;
+  }
+
+  const preErrors: string[] = [];
+  const originUrl = await getOriginUrl(absPath);
+
+  const hasOriginMismatch =
+    originUrl === null || !areGitUrlsEquivalent(originUrl, repo.url);
+
+  if (hasOriginMismatch) {
+    preErrors.push(
+      `origin mismatch (expected "${repo.url}", got "${originUrl ?? "none"}")`
+    );
+  }
+
+  if (shouldFetch && !hasOriginMismatch) {
+    try {
+      await fetchRepo(absPath);
+    } catch (error) {
+      preErrors.push(
+        `fetch failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  const [status, unpushed] = await Promise.all([
+    getRepoStatus(absPath),
+    hasUnpushedCommits(absPath),
+  ]);
+
+  const findings = collectRepoStatusFindings(repo, status, unpushed);
+  const errors = [...preErrors, ...findings.errors];
+  const { warnings } = findings;
 
   if (errors.length > 0) {
     return {
@@ -184,7 +211,7 @@ export const collectPreflightReport = async (options: PreflightOptions) => {
   const [repoChecks, docsCheck] = await Promise.all([
     mapWithConcurrency(
       targetRepos,
-      config.settings.concurrency,
+      resolveDefaultConcurrency(),
       async (repo) =>
         await checkSingleRepo(rootDir, config, repo, options.fetch)
     ),

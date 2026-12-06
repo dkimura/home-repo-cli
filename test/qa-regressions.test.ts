@@ -21,10 +21,7 @@ import { collectPreflightReport } from "../src/commands/preflight.ts";
 import { runRemove } from "../src/commands/remove.ts";
 import { collectStatus } from "../src/commands/status.ts";
 import { runSync } from "../src/commands/sync.ts";
-import {
-  generateConfigJsonSchema,
-  homeRepoConfigSchema,
-} from "../src/core/config.ts";
+import { generateConfigJsonSchema, parseConfig } from "../src/core/config.ts";
 import { applyDocsChanges, planDocsChanges } from "../src/core/docs.ts";
 import { cloneRepo, getRepoStatus, runGit } from "../src/core/git.ts";
 import { syncGitignore } from "../src/core/gitignore.ts";
@@ -72,11 +69,8 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-h1-"));
 
     try {
-      const symlinkConfig = homeRepoConfigSchema.parse({
-        agentFiles: {
-          claude: { enabled: true, mode: "symlink" },
-          primary: "AGENTS.md",
-        },
+      const symlinkConfig = parseConfig({
+        claude: "symlink",
       });
 
       await applyDocsChanges(await planDocsChanges(tmpDir, symlinkConfig));
@@ -86,11 +80,8 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
         "utf-8"
       );
 
-      const pointerConfig = homeRepoConfigSchema.parse({
-        agentFiles: {
-          claude: { enabled: true, mode: "pointer" },
-          primary: "AGENTS.md",
-        },
+      const pointerConfig = parseConfig({
+        claude: "pointer",
       });
 
       await applyDocsChanges(await planDocsChanges(tmpDir, pointerConfig));
@@ -124,7 +115,7 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-h2-"));
 
     try {
-      const config = homeRepoConfigSchema.parse({});
+      const config = parseConfig({});
 
       await writeFile(
         path.join(tmpDir, "AGENTS.md"),
@@ -244,8 +235,10 @@ describe("QA regression tests (H1-H4, M1-M7)", () => {
         "utf-8"
       );
 
-      expect(yamlText).toContain("repos:\n  - name: alpha");
-      expect(yamlText).not.toContain("repos:\n  [");
+      expect(yamlText).toContain(
+        "repos:\n  alpha: https://example.com/alpha.git"
+      );
+      expect(yamlText).not.toContain("repos: {");
     } finally {
       await rm(tmpDir, { force: true, recursive: true });
     }
