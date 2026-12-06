@@ -49,5 +49,4 @@ jobs:
             exit 1
           fi
       - run: bun install --frozen-lockfile
-      - run: bun run build
       - run: npm publish --provenance --access public

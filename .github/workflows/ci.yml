@@ -37,7 +37,8 @@ jobs:
           TMP_DIR=$(mktemp -d)
           trap 'rm -rf "$TMP_DIR"' EXIT
           node dist/index.js --version
-          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" init)
-          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" docs generate --check)
-          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" preflight --json)
-          (cd "$TMP_DIR" && node "$GITHUB_WORKSPACE/dist/index.js" schema --out schema.json)
+          node "$GITHUB_WORKSPACE/dist/index.js" -C "$TMP_DIR" init
+          node "$GITHUB_WORKSPACE/dist/index.js" -C "$TMP_DIR" docs generate --check
+          node "$GITHUB_WORKSPACE/dist/index.js" -C "$TMP_DIR" status --json
+          node "$GITHUB_WORKSPACE/dist/index.js" -C "$TMP_DIR" preflight --json
+          node "$GITHUB_WORKSPACE/dist/index.js" -C "$TMP_DIR" schema --out schema.json
