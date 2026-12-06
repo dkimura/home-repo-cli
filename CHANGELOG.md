@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0](https://github.com/dkimura/home-repo-cli/compare/v0.4.0...v0.5.0) (2026-12-06)
+
+
+### Features
+
+* **cli:** add global -C/--cwd, unify command helpers, harden mutation ordering, and improve diagnostics ([#31](https://github.com/dkimura/home-repo-cli/issues/31)) ([a7a1490](https://github.com/dkimura/home-repo-cli/commit/a7a14909d2cfa095c2ce73d629fee440f73661fe))
+
+
+### Bug Fixes
+
+* **core:** harden git, path, marker, docs, and config boundary safety ([#29](https://github.com/dkimura/home-repo-cli/issues/29)) ([2c2ae98](https://github.com/dkimura/home-repo-cli/commit/2c2ae98f656f17a99eb7f55ae12d31e645a3622d))
+* **skills:** support mode migration, streaming hashes, cycle checks, and error propagation ([#30](https://github.com/dkimura/home-repo-cli/issues/30)) ([81ba5f0](https://github.com/dkimura/home-repo-cli/commit/81ba5f036303d564f1d464149bf69b4870de0737))
+
 ## [0.4.0](https://github.com/dkimura/home-repo-cli/compare/v0.3.1...v0.4.0) (2026-12-06)
 
 
