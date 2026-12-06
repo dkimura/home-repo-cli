@@ -351,4 +351,217 @@ describe("skills sync", () => {
       await rm(tmpDir, { force: true, recursive: true });
     }
   });
+
+  test("migrates cleanly between symlink and copy modes, preserves BOM frontmatter, rejects whitespace-only fields, and propagates ENOTDIR", async () => {
+    const tmpDir = await mkdtemp(
+      path.join(os.tmpdir(), "home-repo-skills-migrate-")
+    );
+
+    try {
+      await writeSkill(
+        tmpDir,
+        "bom-skill",
+        "\uFEFF---  \nname:  bom-skill \ndescription:  Handles BOM and trailing spaces \n---  \n# BOM\n"
+      );
+      await writeSkill(
+        tmpDir,
+        "blank-fields",
+        "---\nname: '   '\ndescription: '   '\n---\n# Blank\n"
+      );
+
+      const symlinkConfig = parseConfig({
+        skills: { mode: "symlink", targets: [".claude/skills"] },
+      });
+
+      const copyConfig = parseConfig({
+        skills: { mode: "copy", targets: [".claude/skills"] },
+      });
+
+      const validated = await validateSkills(tmpDir);
+      expect(
+        validated.issues.some((issue) => issue.skill === "blank-fields")
+      ).toBe(true);
+      expect(
+        validated.issues.some((issue) => issue.skill === "bom-skill")
+      ).toBe(false);
+
+      const firstLink = await syncSkills(tmpDir, symlinkConfig);
+      expect(firstLink.find((a) => a.skill === "bom-skill")?.action).toBe(
+        "linked"
+      );
+
+      const toCopyStatus = await listSkillsWithStatus(tmpDir, copyConfig);
+      expect(
+        toCopyStatus.find((s) => s.dirName === "bom-skill")?.targets[0]?.state
+      ).toBe("outdated");
+
+      const migratedToCopy = await syncSkills(tmpDir, copyConfig);
+      expect(migratedToCopy.find((a) => a.skill === "bom-skill")?.action).toBe(
+        "copied"
+      );
+
+      const copiedStat = await lstat(
+        path.join(tmpDir, ".claude/skills/bom-skill")
+      );
+
+      expect(copiedStat.isSymbolicLink()).toBe(false);
+      expect(copiedStat.isDirectory()).toBe(true);
+
+      const toSymlinkStatus = await listSkillsWithStatus(tmpDir, symlinkConfig);
+      expect(
+        toSymlinkStatus.find((s) => s.dirName === "bom-skill")?.targets[0]
+          ?.state
+      ).toBe("outdated");
+
+      const migratedToSymlink = await syncSkills(tmpDir, symlinkConfig);
+      expect(
+        migratedToSymlink.find((a) => a.skill === "bom-skill")?.action
+      ).toBe("linked");
+
+      const relinkedStat = await lstat(
+        path.join(tmpDir, ".claude/skills/bom-skill")
+      );
+
+      expect(relinkedStat.isSymbolicLink()).toBe(true);
+
+      await writeSkill(
+        tmpDir,
+        "other-skill",
+        "---\nname: other-skill\ndescription: Another skill\n---\n# Other\n"
+      );
+
+      await rm(path.join(tmpDir, ".claude/skills/bom-skill"));
+      await symlink(
+        "../../skills/other-skill",
+        path.join(tmpDir, ".claude/skills/bom-skill")
+      );
+
+      const manualCrossSkillList = await listSkillsWithStatus(
+        tmpDir,
+        symlinkConfig
+      );
+
+      expect(
+        manualCrossSkillList.find((s) => s.dirName === "bom-skill")?.targets[0]
+          ?.state
+      ).toBe("conflict");
+
+      const manualCrossSkillDryRun = await syncSkills(tmpDir, symlinkConfig, {
+        dryRun: true,
+      });
+
+      expect(
+        manualCrossSkillDryRun.find((a) => a.skill === "bom-skill")?.action
+      ).toBe("skipped-conflict");
+
+      const manualCrossSkillSymlink = await syncSkills(tmpDir, symlinkConfig);
+      expect(
+        manualCrossSkillSymlink.find((a) => a.skill === "bom-skill")?.action
+      ).toBe("skipped-conflict");
+
+      const manualCrossSkillSync = await syncSkills(tmpDir, copyConfig);
+      expect(
+        manualCrossSkillSync.find((a) => a.skill === "bom-skill")?.action
+      ).toBe("skipped-conflict");
+
+      await writeFile(
+        path.join(tmpDir, "skills/other-skill/tool.sh"),
+        "#!/bin/sh\necho ok\n",
+        "utf-8"
+      );
+      await chmod(path.join(tmpDir, "skills/other-skill/tool.sh"), 0o655);
+
+      const firstOtherCopy = await syncSkills(tmpDir, copyConfig);
+      expect(
+        firstOtherCopy.find((a) => a.skill === "other-skill")?.action
+      ).toBe("copied");
+
+      await chmod(path.join(tmpDir, "skills/other-skill/tool.sh"), 0o755);
+
+      const afterOwnerExecList = await listSkillsWithStatus(tmpDir, copyConfig);
+      expect(
+        afterOwnerExecList.find((s) => s.dirName === "other-skill")?.targets[0]
+          ?.state
+      ).toBe("outdated");
+
+      const afterOwnerExecSync = await syncSkills(tmpDir, copyConfig);
+      expect(
+        afterOwnerExecSync.find((a) => a.skill === "other-skill")?.action
+      ).toBe("copied");
+
+      await rm(path.join(tmpDir, ".claude/skills"), {
+        force: true,
+        recursive: true,
+      });
+      await mkdir(path.join(tmpDir, ".claude"), { recursive: true });
+      await writeFile(
+        path.join(tmpDir, ".claude/skills"),
+        "not a dir",
+        "utf-8"
+      );
+
+      let enotdirErr = "";
+
+      try {
+        await listSkillsWithStatus(tmpDir, symlinkConfig);
+      } catch (error) {
+        enotdirErr = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(enotdirErr).toContain("ENOTDIR");
+    } finally {
+      await rm(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "preserves private directory permissions in copy mode",
+    async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-perms-"));
+
+      try {
+        await writeSkill(
+          tmpDir,
+          "private-skill",
+          `---
+name: private-skill
+description: Private skill
+---
+
+# Private
+`
+        );
+
+        const skillRoot = path.join(tmpDir, "skills/private-skill");
+        const nestedDir = path.join(skillRoot, "secrets");
+        await mkdir(nestedDir, { mode: 0o700 });
+        await writeFile(path.join(nestedDir, "note.txt"), "top-secret\n", {
+          mode: 0o600,
+        });
+        await chmod(skillRoot, 0o700);
+        await chmod(nestedDir, 0o700);
+
+        const copyConfig = parseConfig({
+          skills: { mode: "copy", targets: [".claude/skills"] },
+        });
+
+        const actions = await syncSkills(tmpDir, copyConfig);
+        expect(actions[0]?.action).toBe("copied");
+
+        const copiedRoot = path.join(tmpDir, ".claude/skills/private-skill");
+        const copiedNested = path.join(copiedRoot, "secrets");
+        const copiedFile = path.join(copiedNested, "note.txt");
+
+        const rootStat = await lstat(copiedRoot);
+        const nestedStat = await lstat(copiedNested);
+        const fileStat = await lstat(copiedFile);
+
+        expect(rootStat.mode % 0o1000).toBe(0o700);
+        expect(nestedStat.mode % 0o1000).toBe(0o700);
+        expect(fileStat.mode % 0o1000).toBe(0o600);
+      } finally {
+        await rm(tmpDir, { force: true, recursive: true });
+      }
+    }
+  );
 });

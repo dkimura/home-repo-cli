@@ -15,9 +15,11 @@ import {
 import path from "node:path";
 
 import { mapWithConcurrency } from "../utils/concurrency.ts";
+import { enoentErrorSchema } from "../utils/fs.ts";
 import {
   isInsideOrSameDir,
   isSafeRelativePath,
+  normalizeRelativePosixPath,
   resolveSafePath,
   toPosixPath,
 } from "../utils/paths.ts";
@@ -172,11 +174,13 @@ export const getSkillScanDirs = (config: HomeRepoConfig) => {
     ...DEFAULT_SKILL_SCAN_DIRS,
     ...config.skills.targets,
   ]) {
-    const normalized = path.posix.normalize(toPosixPath(candidate));
+    if (isSafeRelativePath(candidate)) {
+      const normalized = normalizeRelativePosixPath(candidate);
 
-    if (isSafeRelativePath(normalized) && !seen.has(normalized)) {
-      seen.add(normalized);
-      dirs.push(normalized);
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        dirs.push(normalized);
+      }
     }
   }
 
@@ -210,6 +214,14 @@ const inspectSymlinkEntry = async (
       } satisfies SymlinkCheckResult;
     }
 
+    const parentReal = await realpath(path.dirname(entryAbsPath));
+
+    if (isInsideOrSameDir(parentReal, resolvedReal)) {
+      return {
+        error: `Symlink creates a directory cycle in skill directory: ${relPosix}`,
+      } satisfies SymlinkCheckResult;
+    }
+
     const targetRel = toPosixPath(path.relative(skillRealDir, resolvedReal));
 
     if (
@@ -231,21 +243,31 @@ const inspectSymlinkEntry = async (
   } satisfies SymlinkCheckResult;
 };
 
+const compareCodeUnits = (a: string, b: string) => {
+  if (a < b) {
+    return -1;
+  }
+
+  if (a > b) {
+    return 1;
+  }
+
+  return 0;
+};
+
 const inspectSkillTree = async (skillRealDir: string) => {
   const tokens: string[] = [];
-  let treeError: string | undefined;
+  const errors: string[] = [];
 
   const visitDir = async (currentDir: string, relBase: string) => {
-    if (treeError !== undefined) {
-      return;
-    }
-
     let rawEntries: Dirent[];
 
     try {
       rawEntries = await readdir(currentDir, { withFileTypes: true });
     } catch (error) {
-      treeError ??= `Failed to read directory ${relBase || "."}: ${error instanceof Error ? error.message : String(error)}`;
+      errors.push(
+        `Failed to read directory ${relBase || "."}: ${error instanceof Error ? error.message : String(error)}`
+      );
 
       return;
     }
@@ -254,7 +276,7 @@ const inspectSkillTree = async (skillRealDir: string) => {
 
     await Promise.all(
       entries.map(async (entry) => {
-        if (treeError !== undefined || isExcludedEntryName(entry.name)) {
+        if (isExcludedEntryName(entry.name)) {
           return;
         }
 
@@ -274,7 +296,7 @@ const inspectSkillTree = async (skillRealDir: string) => {
             );
 
             if (check.error !== undefined) {
-              treeError ??= check.error;
+              errors.push(check.error);
 
               return;
             }
@@ -305,9 +327,11 @@ const inspectSkillTree = async (skillRealDir: string) => {
             return;
           }
 
-          treeError ??= `Unsupported file type in skill directory: ${relPosix}`;
+          errors.push(`Unsupported file type in skill directory: ${relPosix}`);
         } catch (error) {
-          treeError ??= `Failed to read ${relPosix}: ${error instanceof Error ? error.message : String(error)}`;
+          errors.push(
+            `Failed to read ${relPosix}: ${error instanceof Error ? error.message : String(error)}`
+          );
         }
       })
     );
@@ -315,9 +339,11 @@ const inspectSkillTree = async (skillRealDir: string) => {
 
   await visitDir(skillRealDir, "");
 
-  if (treeError !== undefined) {
+  if (errors.length > 0) {
+    const [firstError] = errors.toSorted(compareCodeUnits);
+
     return {
-      error: treeError,
+      error: firstError,
       safe: false,
     } satisfies TreeInspectionResult;
   }
@@ -1050,7 +1076,20 @@ const assertSafeDestinationDir = async (
         return true;
       }
 
-      const ancestorReal = await realpath(ancestorPath);
+      let ancestorReal: string;
+
+      try {
+        ancestorReal = await realpath(ancestorPath);
+      } catch (error) {
+        if (enoentErrorSchema.safeParse(error).success) {
+          throw new Error(
+            `Skills source directory "${relativeSource}" contains a broken symlink.`,
+            { cause: error }
+          );
+        }
+
+        throw error;
+      }
 
       return isInsideOrSameDir(ancestorReal, rootReal);
     })
@@ -1245,11 +1284,11 @@ export const importSkillsFromRepos = async (
       DEFAULT_SKILLS_SOURCE_DIR
     );
 
-    const copyErrors = await Promise.all(
-      candidateEntries.map(
-        async (entry) =>
-          await copyCandidateSkill(homeSourceDir, destination, entry)
-      )
+    const copyErrors = await mapWithConcurrency(
+      candidateEntries,
+      resolveDefaultConcurrency(),
+      async (entry) =>
+        await copyCandidateSkill(homeSourceDir, destination, entry)
     );
 
     hasErrors = copyErrors.some(Boolean);
