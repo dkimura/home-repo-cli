@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -229,12 +229,23 @@ describe("home-repo skills import integration", () => {
     }
   });
 
-  test("CLI parses repeatable --repo/--skill flags, prints human and JSON output, and sets exit codes", async () => {
-    const sandbox = await mkdtemp(
-      path.join(os.tmpdir(), "home-repo-skills-cli-")
-    );
+  describe("CLI flags, output formatting, and exit codes", () => {
+    const emptyResult = { exitCode: -1, stderr: "", stdout: "" };
+    let sandbox = "";
 
-    try {
+    const results = {
+      alphaExistsAfterApply: true,
+      applyFiltered: emptyResult,
+      betaExistsAfterApply: false,
+      failedApplyRes: emptyResult,
+      previewRes: emptyResult,
+      unknownRepoRes: emptyResult,
+      unmatchedSkillRes: emptyResult,
+    };
+
+    beforeAll(async () => {
+      sandbox = await mkdtemp(path.join(os.tmpdir(), "home-repo-skills-cli-"));
+
       const remotesDir = path.join(sandbox, "remotes");
       const homeDir = path.join(sandbox, "home-repo");
 
@@ -255,14 +266,9 @@ describe("home-repo skills import integration", () => {
       await runAdd(bareA, { cwd: homeDir, sync: true });
       await runAdd(bareB, { cwd: homeDir, sync: true });
 
-      const previewRes = await runCli(["skills", "import"], homeDir);
-      expect(previewRes.exitCode).toBe(0);
-      expect(previewRes.stdout).toContain(
-        "[candidate] alpha-skill <- svc-a:.claude/skills/alpha-skill"
-      );
-      expect(previewRes.stdout).toContain("Re-run with --apply");
+      results.previewRes = await runCli(["skills", "import"], homeDir);
 
-      const applyFiltered = await runCli(
+      results.applyFiltered = await runCli(
         [
           "skills",
           "import",
@@ -277,62 +283,75 @@ describe("home-repo skills import integration", () => {
         ],
         homeDir
       );
-
-      expect(applyFiltered.exitCode).toBe(0);
-      const parsed: unknown = JSON.parse(applyFiltered.stdout);
-      expect(parsed).toMatchObject({
-        applied: true,
-        destination: "skills",
-        hasErrors: false,
-        scannedRepos: ["svc-a", "svc-b"],
-      });
-      expect(await pathExists(path.join(homeDir, "skills/beta-skill"))).toBe(
-        true
+      results.betaExistsAfterApply = await pathExists(
+        path.join(homeDir, "skills/beta-skill")
       );
-      expect(await pathExists(path.join(homeDir, "skills/alpha-skill"))).toBe(
-        false
+      results.alphaExistsAfterApply = await pathExists(
+        path.join(homeDir, "skills/alpha-skill")
       );
 
-      const unknownRepoRes = await runCli(
+      results.unknownRepoRes = await runCli(
         ["skills", "import", "--repo", "missing-repo"],
         homeDir
       );
-
-      expect(unknownRepoRes.exitCode).toBe(1);
-      expect(unknownRepoRes.stderr).toContain(
-        "Unknown repository(ies): missing-repo"
-      );
-
-      const unmatchedSkillRes = await runCli(
+      results.unmatchedSkillRes = await runCli(
         ["skills", "import", "--skill", "typo-skill"],
         homeDir
-      );
-
-      expect(unmatchedSkillRes.exitCode).toBe(0);
-      expect(unmatchedSkillRes.stdout).toContain(
-        "No skills matched filter(s): typo-skill."
       );
 
       const homeSkillsDir = path.join(homeDir, "skills");
       await chmod(homeSkillsDir, 0o555);
 
       try {
-        const failedApplyRes = await runCli(
+        results.failedApplyRes = await runCli(
           ["skills", "import", "--skill", "alpha-skill", "--apply", "--json"],
           homeDir
         );
-
-        expect(failedApplyRes.exitCode).toBe(1);
-        const failedPayload: unknown = JSON.parse(failedApplyRes.stdout);
-        expect(failedPayload).toMatchObject({
-          applied: true,
-          hasErrors: true,
-        });
       } finally {
         await chmod(homeSkillsDir, 0o755);
       }
-    } finally {
-      await rm(sandbox, { force: true, recursive: true });
-    }
+    });
+
+    afterAll(async () => {
+      if (sandbox) {
+        await rm(sandbox, { force: true, recursive: true });
+      }
+    });
+
+    test("CLI parses repeatable --repo/--skill flags, prints human and JSON output, and sets exit codes", () => {
+      expect(results.previewRes.exitCode).toBe(0);
+      expect(results.previewRes.stdout).toContain(
+        "[candidate] alpha-skill <- svc-a:.claude/skills/alpha-skill"
+      );
+      expect(results.previewRes.stdout).toContain("Re-run with --apply");
+
+      expect(results.applyFiltered.exitCode).toBe(0);
+      const parsed: unknown = JSON.parse(results.applyFiltered.stdout);
+      expect(parsed).toMatchObject({
+        applied: true,
+        destination: "skills",
+        hasErrors: false,
+        scannedRepos: ["svc-a", "svc-b"],
+      });
+      expect(results.betaExistsAfterApply).toBe(true);
+      expect(results.alphaExistsAfterApply).toBe(false);
+
+      expect(results.unknownRepoRes.exitCode).toBe(1);
+      expect(results.unknownRepoRes.stderr).toContain(
+        "Unknown repository(ies): missing-repo"
+      );
+
+      expect(results.unmatchedSkillRes.exitCode).toBe(0);
+      expect(results.unmatchedSkillRes.stdout).toContain(
+        "No skills matched filter(s): typo-skill."
+      );
+
+      expect(results.failedApplyRes.exitCode).toBe(1);
+      const failedPayload: unknown = JSON.parse(results.failedApplyRes.stdout);
+      expect(failedPayload).toMatchObject({
+        applied: true,
+        hasErrors: true,
+      });
+    });
   });
 });

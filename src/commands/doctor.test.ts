@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -93,38 +93,62 @@ describe("doctor command", () => {
 });
 
 describe("CLI process execution", () => {
-  test("returns expected exit codes for uninitialized dir, init, docs --check, and doctor", async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-cli-"));
+  const emptyResult = { exitCode: -1, stderr: "", stdout: "" };
+  let tmpDir = "";
 
-    try {
-      const beforeInit = await runCli(["status"], tmpDir);
-      expect(beforeInit.exitCode).toBe(1);
-      expect(beforeInit.stderr).toContain("home-repo.yaml");
+  const results = {
+    beforeInit: emptyResult,
+    doctorRes: emptyResult,
+    docsDrift: emptyResult,
+    docsOk: emptyResult,
+    initRes: emptyResult,
+    preflightRes: emptyResult,
+    syncRes: emptyResult,
+  };
 
-      const initRes = await runCli(["init"], tmpDir);
-      expect(initRes.exitCode).toBe(0);
-      expect(initRes.stdout).toContain("Initialized Home Repo");
+  beforeAll(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "home-repo-cli-"));
 
-      const docsOk = await runCli(["docs", "generate", "--check"], tmpDir);
-      expect(docsOk.exitCode).toBe(0);
+    results.beforeInit = await runCli(["status"], tmpDir);
+    results.initRes = await runCli(["init"], tmpDir);
+    results.docsOk = await runCli(["docs", "generate", "--check"], tmpDir);
 
-      await writeFile(path.join(tmpDir, "AGENTS.md"), "# Drift\n", "utf-8");
-      const docsDrift = await runCli(["docs", "generate", "--check"], tmpDir);
-      expect(docsDrift.exitCode).toBe(1);
+    await writeFile(path.join(tmpDir, "AGENTS.md"), "# Drift\n", "utf-8");
+    results.docsDrift = await runCli(["docs", "generate", "--check"], tmpDir);
 
-      const syncRes = await runCli(["sync", "--json"], tmpDir);
-      expect(syncRes.exitCode).toBe(0);
-      expect(JSON.parse(syncRes.stdout)).toMatchObject({ hasErrors: false });
+    results.syncRes = await runCli(["sync", "--json"], tmpDir);
+    results.preflightRes = await runCli(["preflight", "--json"], tmpDir);
+    results.doctorRes = await runCli(["doctor", "--json"], tmpDir);
+  });
 
-      const preflightRes = await runCli(["preflight", "--json"], tmpDir);
-      expect(preflightRes.exitCode).toBe(0);
-      expect(JSON.parse(preflightRes.stdout)).toMatchObject({ ok: true });
-
-      const doctorRes = await runCli(["doctor", "--json"], tmpDir);
-      expect(doctorRes.exitCode).toBe(0);
-      expect(JSON.parse(doctorRes.stdout)).toMatchObject({ hasErrors: false });
-    } finally {
+  afterAll(async () => {
+    if (tmpDir) {
       await rm(tmpDir, { force: true, recursive: true });
     }
+  });
+
+  test("returns expected exit codes for uninitialized dir, init, docs --check, and doctor", () => {
+    expect(results.beforeInit.exitCode).toBe(1);
+    expect(results.beforeInit.stderr).toContain("home-repo.yaml");
+
+    expect(results.initRes.exitCode).toBe(0);
+    expect(results.initRes.stdout).toContain("Initialized Home Repo");
+
+    expect(results.docsOk.exitCode).toBe(0);
+
+    expect(results.docsDrift.exitCode).toBe(1);
+
+    expect(results.syncRes.exitCode).toBe(0);
+    expect(JSON.parse(results.syncRes.stdout)).toMatchObject({
+      hasErrors: false,
+    });
+
+    expect(results.preflightRes.exitCode).toBe(0);
+    expect(JSON.parse(results.preflightRes.stdout)).toMatchObject({ ok: true });
+
+    expect(results.doctorRes.exitCode).toBe(0);
+    expect(JSON.parse(results.doctorRes.stdout)).toMatchObject({
+      hasErrors: false,
+    });
   });
 });

@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@gdp-ts/core": "0.1.0",
-    "@interfere/landmines": "0.1.1",
+    "@interfere/landmines": "0.4.0",
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
     "eslint-plugin-github": "6.1.2",
