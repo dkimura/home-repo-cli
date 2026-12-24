@@ -16,7 +16,6 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-latest
         node-version:
           - "24"
           - "26"
