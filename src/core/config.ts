@@ -43,8 +43,7 @@ const safeRelativePathSchema = z
   .string()
   .min(1)
   .refine((val) => isSafeRelativePath(val), {
-    message:
-      "Must be a safe relative path (no absolute paths or '..' segments)",
+    error: "Must be a safe relative path (no absolute paths or '..' segments)",
   });
 
 const arePathsEqualOrOverlapping = (pathA: string, pathB: string) => {
@@ -62,7 +61,7 @@ export const areaKeySchema = z
   .string()
   .min(1)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u, {
-    message:
+    error:
       "Area name must contain only alphanumeric characters, '.', '_', or '-'",
   });
 
@@ -88,7 +87,7 @@ export const repoObjectEntrySchema = z.strictObject({
     .string()
     .min(1)
     .refine((val) => !val.startsWith("-"), {
-      message: "Branch name must not start with '-'",
+      error: "Branch name must not start with '-'",
     })
     .optional(),
   description: z.string().optional(),
@@ -192,7 +191,7 @@ const repoNameSchema = z
   .string()
   .min(1)
   .refine((val) => !FORBIDDEN_REPO_NAMES.has(val), {
-    message: "Repository name is a reserved JavaScript property name",
+    error: "Repository name is a reserved JavaScript property name",
   });
 
 const checkRepoAreas = (
