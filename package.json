@@ -47,7 +47,7 @@
   },
   "devDependencies": {
     "@gdp-ts/core": "0.1.0",
-    "@interfere/landmines": "0.4.0",
+    "@interfere/landmines": "0.5.0",
     "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
     "commander": "15.1.0",
